@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Security
 
@@ -10,6 +11,14 @@ enum Updater {
     static let bundleID = "com.hunterbohm.hyprmac"
     static let availableFile = Paths.stateDir + "/update-available"
     static let notifiedFile = Paths.stateDir + "/update-notified"
+    /// A downloaded, verified update waiting for a quiet moment: `HyprMac.app` and a `version` file.
+    static let stagedDir = Paths.stateDir + "/update-staged"
+    /// Written just before the installer starts; the next start of the agent reads it and says what happened.
+    static let installedFile = Paths.stateDir + "/update-installed"
+    /// The version whose automatic install failed; it is not retried by itself (`hyprctl update` still can).
+    static let failedFile = Paths.stateDir + "/update-failed"
+    static let checkedFile = Paths.stateDir + "/update-checked"
+    static let jobLabel = "com.hunterbohm.hyprmac.updater"
     private static let maxArchiveBytes: Int64 = 200 << 20
 
     // MARK: Versions
@@ -181,7 +190,12 @@ enum Updater {
     @discardableResult
     static func verify(archive: URL, in folder: URL, team: String, expected: Version, newerThan minimum: Version?) throws -> URL {
         try run("/usr/bin/ditto", ["-x", "-k", archive.path, folder.path]) { code, _ in Failure.archive("unzip stopped with exit code \(code)") }
-        let app = folder.appendingPathComponent("HyprMac.app")
+        return try validate(app: folder.appendingPathComponent("HyprMac.app"), team: team, expected: expected, newerThan: minimum)
+    }
+
+    /// The checks of `verify` on an app that is already unpacked. A staged update runs them again right before it installs.
+    @discardableResult
+    static func validate(app: URL, team: String, expected: Version, newerThan minimum: Version?) throws -> URL {
         let installer = app.appendingPathComponent("Contents/Resources/install.sh")
         guard FileManager.default.fileExists(atPath: app.appendingPathComponent("Contents/MacOS/hyprmac").path),
               FileManager.default.fileExists(atPath: installer.path) else { throw Failure.archive("HyprMac.app or its installer is missing") }
@@ -236,6 +250,7 @@ enum Updater {
             let status = try runInherited("/bin/bash", [app.appendingPathComponent("Contents/Resources/install.sh").path, "--no-wait"])
             guard status == 0 else { throw Failure.installer(status) }
             try? FileManager.default.removeItem(atPath: availableFile)
+            try? FileManager.default.removeItem(atPath: stagedDir)
             Log.write("updated HyprMac \(current.text) -> \(latest.version.text)")
             print("HyprMac \(latest.version.text) is installed.")
             return 0
@@ -264,32 +279,229 @@ enum Updater {
         }
     }
 
-    // MARK: Daemon: look once a day
+    // MARK: Daemon: look daily, install at a quiet moment
 
-    private static var timer: DispatchSourceTimer?
+    /// When to act. Pure, so `app/test.sh` pins it.
+    enum Policy {
+        /// No key or mouse input for this long is a quiet moment.
+        static let idleNeeded: TimeInterval = 5 * 60
+        /// The feed is read about once a day, however often the agent restarts.
+        static let checkEvery: TimeInterval = 23 * 60 * 60
 
-    /// Checks about a minute after launch and then daily. `enabled` is asked each time, so the config can switch it off;
-    /// `notify` runs once per new version.
-    static func startChecking(enabled: @escaping () -> Bool, notify: @escaping (Version) -> Void) {
-        guard ownTeamID() != nil else { Log.write("updates: off (built from source)"); return }
-        let source = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "hyprmac.update", qos: .utility))
-        source.schedule(deadline: .now() + 60, repeating: .seconds(24 * 60 * 60), leeway: .seconds(5 * 60))
-        source.setEventHandler {
-            guard enabled() else { return }
-            do {
-                guard let release = try newer() else { try? FileManager.default.removeItem(atPath: availableFile); return }
-                try? release.version.text.write(toFile: availableFile, atomically: true, encoding: .utf8)
-                let told = try? String(contentsOfFile: notifiedFile, encoding: .utf8)
-                guard told != release.version.text else { return }
-                try? release.version.text.write(toFile: notifiedFile, atomically: true, encoding: .utf8)
-                Log.write("update available: HyprMac \(release.version.text)")
-                notify(release.version)
-            } catch {
-                Log.write("update check failed: \(error)")
+        static func isDue(lastCheck: Date?, now: Date) -> Bool {
+            guard let lastCheck else { return true }
+            return lastCheck > now || now.timeIntervalSince(lastCheck) >= checkEvery
+        }
+
+        /// `afterLaunch` is the first look after the agent starts (login or a relaunch): that is already a pause, so it
+        /// does not wait for idle. A held submap or record mode means the user is in the middle of something.
+        static func isQuiet(idle: TimeInterval, afterLaunch: Bool, submapActive: Bool, recording: Bool) -> Bool {
+            if submapActive || recording { return false }
+            return afterLaunch || idle >= idleNeeded
+        }
+
+        /// A version whose automatic install failed once is left to `hyprctl update`.
+        static func mayInstall(automatic: Bool, candidate: Version, current: Version, failed: Version?) -> Bool {
+            automatic && candidate > current && candidate != failed
+        }
+    }
+
+    enum Mode: Equatable {
+        case sourceBuild, off, notifyOnly, automatic
+
+        /// `check_updates` switches everything off; `auto_update = false` keeps the notice but installs nothing.
+        init(signed: Bool, checks: Bool?, automatic: Bool?) {
+            if !signed { self = .sourceBuild }
+            else if checks == false { self = .off }
+            else if automatic == false { self = .notifyOnly }
+            else { self = .automatic }
+        }
+
+        var line: String {
+            switch self {
+            case .sourceBuild: "updates: off (built from source)"
+            case .off: "updates: off (check_updates = false)"
+            case .notifyOnly: "updates: notify only (auto_update = false); install with: hyprctl update"
+            case .automatic: "updates: automatic (installed after \(Int(Policy.idleNeeded / 60)) idle minutes, or at the next login)"
             }
         }
+    }
+
+    /// What the daemon lets the updater ask of it. Each closure may be called from the updater's own queue.
+    struct Hooks {
+        var checksEnabled: () -> Bool
+        var automatic: () -> Bool
+        /// Submap held, or record mode / the prompter up.
+        var busy: () -> (submap: Bool, recording: Bool)
+        var toast: (String) -> Void
+    }
+
+    private static var timer: DispatchSourceTimer?
+    private static var afterLaunch = true
+
+    /// First look a minute after launch, then every 10 minutes: each look installs a waiting update if the moment is
+    /// quiet, and reads the feed when it is a day since the last read.
+    static func startChecking(_ hooks: Hooks) {
+        guard let team = ownTeamID() else { Log.write("updates: off (built from source)"); return }
+        reportLastInstall(hooks)
+        if let leftovers = try? FileManager.default.contentsOfDirectory(atPath: Paths.stateDir) {
+            for name in leftovers where name.hasPrefix("update-work-") { try? FileManager.default.removeItem(atPath: Paths.stateDir + "/" + name) }
+        }
+        let source = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "hyprmac.update", qos: .utility))
+        source.schedule(deadline: .now() + 60, repeating: .seconds(10 * 60), leeway: .seconds(30))
+        source.setEventHandler { tick(hooks, team: team) }
         source.resume()
         timer = source
+    }
+
+    private static func tick(_ hooks: Hooks, team: String) {
+        let first = afterLaunch
+        afterLaunch = false
+        guard hooks.checksEnabled(), let current = currentVersion else { return }
+        let automatic = hooks.automatic()
+        let failed = failedVersion()
+
+        if automatic, let staged = stagedVersion(), staged != failed {
+            let busy = hooks.busy()
+            if Policy.isQuiet(idle: secondsIdle(), afterLaunch: first, submapActive: busy.submap, recording: busy.recording),
+               installStaged(staged, team: team, current: current) { return }
+        }
+
+        guard Policy.isDue(lastCheck: lastChecked(), now: Date()) else { return }
+        do {
+            let release = try newer()
+            stampChecked()
+            guard let release else {
+                try? FileManager.default.removeItem(atPath: availableFile)
+                try? FileManager.default.removeItem(atPath: stagedDir)
+                return
+            }
+            try? release.version.text.write(toFile: availableFile, atomically: true, encoding: .utf8)
+            if Policy.mayInstall(automatic: automatic, candidate: release.version, current: current, failed: failed) {
+                if stagedVersion() != release.version {
+                    try stage(release, team: team, current: current)
+                    Log.write("update staged: HyprMac \(release.version.text) installs when you are idle or at the next login")
+                }
+                return
+            }
+            let told = try? String(contentsOfFile: notifiedFile, encoding: .utf8)
+            guard told != release.version.text else { return }
+            try? release.version.text.write(toFile: notifiedFile, atomically: true, encoding: .utf8)
+            Log.write("update available: HyprMac \(release.version.text)")
+            hooks.toast("HyprMac \(release.version.text) is available. Run: hyprctl update")
+        } catch {
+            Log.write("update check failed: \(error)")
+        }
+    }
+
+    /// Downloads and verifies the release, then keeps the verified app in `stagedDir` for the quiet moment.
+    private static func stage(_ release: Release, team: String, current: Version) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: Paths.stateDir, withIntermediateDirectories: true)
+        let work = URL(fileURLWithPath: Paths.stateDir).appendingPathComponent("update-work-\(UUID().uuidString)")
+        try fm.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: work) }
+        let archive = work.appendingPathComponent("update.zip")
+        try download(release.zipURL, to: archive)
+        let extracted = work.appendingPathComponent("app")
+        try fm.createDirectory(at: extracted, withIntermediateDirectories: false)
+        let app = try verify(archive: archive, in: extracted, team: team, expected: release.version, newerThan: current)
+        let staged = work.appendingPathComponent("staged")
+        try fm.createDirectory(at: staged, withIntermediateDirectories: false)
+        try fm.moveItem(at: app, to: staged.appendingPathComponent("HyprMac.app"))
+        try release.version.text.write(to: staged.appendingPathComponent("version"), atomically: true, encoding: .utf8)
+        try? fm.removeItem(atPath: stagedDir)
+        try fm.moveItem(at: staged, to: URL(fileURLWithPath: stagedDir))
+    }
+
+    /// Checks the staged app again, then hands it to its own `install.sh` in a separate launchd job: that script
+    /// restarts the agent, and a child of the agent would die with it.
+    private static func installStaged(_ version: Version, team: String, current: Version) -> Bool {
+        guard version > current else { try? FileManager.default.removeItem(atPath: stagedDir); return false }
+        let app = URL(fileURLWithPath: stagedDir + "/HyprMac.app")
+        do { try validate(app: app, team: team, expected: version, newerThan: current) }
+        catch {
+            Log.write("staged update \(version.text) refused: \(error)")
+            try? FileManager.default.removeItem(atPath: stagedDir)
+            markFailed(version)
+            return false
+        }
+        do { try version.text.write(toFile: installedFile, atomically: true, encoding: .utf8) } catch { return false }
+        Log.write("installing HyprMac \(version.text) (running \(current.text)) at a quiet moment")
+        do { try launchInstaller(app: app, version: version) }
+        catch {
+            Log.write("could not start the installer for \(version.text): \(error)")
+            try? FileManager.default.removeItem(atPath: installedFile)
+            markFailed(version)
+            return false
+        }
+        return true
+    }
+
+    /// Parameters are the defaults in the agent; `app/tests` runs it against a fake app and its own job label.
+    static func launchInstaller(app: URL, version: Version, label: String = jobLabel, stateDir: String = Paths.stateDir,
+                                failed: String = failedFile, staged: String = stagedDir) throws {
+        let uid = getuid()
+        let script = """
+        /bin/bash "$1/Contents/Resources/install.sh" --no-wait; status=$?
+        [ "$status" -eq 0 ] || printf '%s' "$2" > "$3"
+        rm -rf "$4"
+        /bin/launchctl bootout "gui/$5/$6"
+        """
+        let job: [String: Any] = [
+            "Label": label,
+            "ProgramArguments": ["/bin/bash", "-c", script, "hyprmac-update", app.path, version.text, failed, staged, String(uid), label],
+            "RunAtLoad": true,
+            "ProcessType": "Background",
+            "EnvironmentVariables": ["PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"],
+            "StandardOutPath": stateDir + "/update-install.log",
+            "StandardErrorPath": stateDir + "/update-install.log",
+        ]
+        let plist = stateDir + "/\(label).plist"
+        try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0).write(to: URL(fileURLWithPath: plist))
+        _ = capture("/bin/launchctl", ["bootout", "gui/\(uid)/\(label)"])
+        let (status, output) = capture("/bin/launchctl", ["bootstrap", "gui/\(uid)", plist])
+        guard status == 0 else { throw Failure.network("launchctl: \(output.trimmingCharacters(in: .whitespacesAndNewlines))") }
+    }
+
+    /// First thing after an agent start: say that an automatic install happened, or note that it did not.
+    private static func reportLastInstall(_ hooks: Hooks) {
+        guard let text = try? String(contentsOfFile: installedFile, encoding: .utf8), let installed = Version(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+        try? FileManager.default.removeItem(atPath: installedFile)
+        if let current = currentVersion, current >= installed {
+            try? FileManager.default.removeItem(atPath: availableFile)
+            Log.write("updated HyprMac to \(current.text) automatically")
+            hooks.toast("HyprMac updated to \(current.text).")
+        } else {
+            markFailed(installed)
+            Log.write("automatic update to \(installed.text) did not take; run: hyprctl update (details: \(Paths.stateDir)/update-install.log)")
+        }
+    }
+
+    private static func stagedVersion() -> Version? {
+        (try? String(contentsOfFile: stagedDir + "/version", encoding: .utf8)).flatMap { Version($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    private static func failedVersion() -> Version? {
+        (try? String(contentsOfFile: failedFile, encoding: .utf8)).flatMap { Version($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    private static func markFailed(_ version: Version) {
+        try? version.text.write(toFile: failedFile, atomically: true, encoding: .utf8)
+    }
+
+    private static func lastChecked() -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: checkedFile))?[.modificationDate] as? Date
+    }
+
+    private static func stampChecked() {
+        try? FileManager.default.createDirectory(atPath: Paths.stateDir, withIntermediateDirectories: true)
+        try? "checked".write(toFile: checkedFile, atomically: true, encoding: .utf8)
+    }
+
+    /// Seconds since the last key, click or mouse move.
+    private static func secondsIdle() -> TimeInterval {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
     }
 
     /// For `hyprctl status`: the version the daemon last found, if it is still newer than this copy.

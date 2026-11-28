@@ -52,12 +52,24 @@ between downloads keep it.
 
 ### Updates
 
-A downloaded copy checks GitHub for a newer release about once a day and shows "HyprMac X is available".
-`hyprctl update` then downloads it and installs it, and `hyprctl update --check` only looks. It installs a
-release only if that release is notarized by Apple, signed by the same Apple developer team as the copy you
-are running, has the same bundle id, and is newer. Anything else is refused. Turn the check off with
-`check_updates = false` inside `hyprmac { }`. A build from source never updates itself: `git pull`, then
-`./install.sh`.
+A downloaded copy keeps itself current. About once a day it checks GitHub for a newer release, downloads and
+checks it in the background, and installs it when you have been idle for 5 minutes, or at your next login or
+relaunch, whichever comes first. It never installs while you hold a submap or have record mode or the prompter up.
+The install restarts only HyprMac's own agent (a second or two). OmniWM keeps running, so your windows and workspace
+layout stay as they are, and the Accessibility switch stays on. A toast says "HyprMac updated to X" afterwards.
+
+It installs a release only if that release is notarized by Apple, signed by the same Apple developer team as the
+copy you are running, has the same bundle id, and is newer; it checks the downloaded app again right before
+installing. Anything else is refused.
+
+- Turn automatic installs off: put `auto_update = false` inside `hyprmac { }` in `hyprland.conf`. You still get a
+  "HyprMac X is available" toast, and `hyprctl update` installs it when you choose.
+- Turn the daily check off as well: `check_updates = false` in the same block.
+- `hyprctl update` installs now, `hyprctl update --check` only looks, and `hyprctl status` shows which mode you are in.
+- If an automatic install fails, it is not retried by itself; `hyprctl update` shows why (details in
+  `~/.local/state/hyprmac/update-install.log`).
+
+A build from source never updates itself: `git pull`, then `./install.sh`.
 
 Quit AeroSpace or yabai first, because two tiling managers fight over the same windows.
 
