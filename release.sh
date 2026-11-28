@@ -109,10 +109,10 @@ ditto -c -k --keepParent "$app" "$zip"
 printf 'Built %s\n' "$zip"
 [[ $upload == 1 ]] || exit 0
 
-notes="Signed and notarized build of $version. Download HyprMac-$version.zip, unzip it, and run HyprMac.app/Contents/Resources/install.sh. Installed copies offer it within a day (hyprctl update installs it)."
+notes="Signed and notarized build of $version. Download HyprMac-$version.zip, unzip it, and run HyprMac.app/Contents/Resources/install.sh. Copies of 0.3.0 or later install it themselves within a day when idle; older copies run: hyprctl update."
 if gh release view "$version" --repo "$repo" >/dev/null 2>&1; then
     gh release upload "$version" "$zip" --repo "$repo" --clobber
 else
     gh release create "$version" "$zip" --repo "$repo" --verify-tag --title "$version" --notes "$notes" --latest
 fi
-printf 'Published %s to %s; installed apps offer it within a day.\n' "$version" "$repo"
+printf 'Published %s to %s; installed apps pick it up within a day.\n' "$version" "$repo"

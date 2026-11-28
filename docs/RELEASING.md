@@ -19,7 +19,10 @@ keeps working without a certificate.
   tag. It installs only a zip whose app has this bundle id, is exactly that version and newer than the running
   one, satisfies `anchor apple generic` through Developer ID for the same team (strict, with nested code), and that
   `spctl` reports as `Notarized Developer ID`. It then runs the new app's own `install.sh`, which swaps the app and
-  restarts the login agents. There is no separate update key: stealing the GitHub login lets someone publish a
+  restarts the login agents. The agent does this by itself by default: it stages the verified download, checks it
+  again, and runs the installer when the Mac has been idle for 5 minutes or at the next login (`auto_update = false`
+  in `hyprmac { }` stops that, `check_updates = false` stops the daily look too). A release is therefore on every
+  signed Mac within about a day plus an idle moment. There is no separate update key: stealing the GitHub login lets someone publish a
   release, but not one signed by the team's certificate, so no copy installs it. The one gap is a replay of an
   older release the team really signed, which is refused unless it is newer than the running copy.
 - A copy built from source has no Apple team, so it skips all of this (`hyprctl update` says so).
@@ -48,7 +51,8 @@ the OmniWM widgets and login items that `install.sh` manages, which Sparkle woul
    updater's own checks (`hyprmac update --verify ZIP TAG`), pushes the tag's release to GitHub and marks it latest.
    `--no-upload` stops after writing `build/release/<tag>/HyprMac-<tag>.zip`. Push the tag to GitHub before
    uploading (`--verify-tag`).
-3. Installed copies offer it within a day. Check with `hyprctl update --check`.
+3. Copies of 0.3.0 or later install it by themselves within a day plus an idle moment. A 0.2.0 copy has no automatic
+   install: it offers the release within a day, and `hyprctl update` installs it. Check with `hyprctl update --check`.
 
 ## The first signed install on a Mac that ran a source build
 

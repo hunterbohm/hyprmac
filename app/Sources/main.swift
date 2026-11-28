@@ -145,10 +145,16 @@ final class Daemon: NSObject, NSApplicationDelegate {
         Tray.start(hide: trayHidden())
         Notifications.startWatching()
         Banners.start()
-        // Signed releases look for a newer release once a day; `check_updates = false` in `hyprmac { }` turns it off.
-        Updater.startChecking(enabled: { DispatchQueue.main.sync { [weak self] in self?.config.bool("hyprmac:check_updates") != false } }) { [weak self] version in
-            DispatchQueue.main.async { self?.toast.flash("HyprMac \(version.text) is available. Run: hyprctl update", seconds: 15) }
-        }
+        // Signed releases look for a newer release once a day and install it when you are idle or at the next login.
+        // `check_updates = false` in `hyprmac { }` turns all of it off; `auto_update = false` keeps the notice only.
+        Updater.startChecking(Updater.Hooks(
+            checksEnabled: { DispatchQueue.main.sync { [weak self] in self?.config.bool("hyprmac:check_updates") != false } },
+            automatic: { DispatchQueue.main.sync { [weak self] in self?.config.bool("hyprmac:auto_update") != false } },
+            busy: { DispatchQueue.main.sync { [weak self] in
+                (self?.tap.submap.isEmpty == false,
+                 Modes.recordGaps() != nil || FileManager.default.fileExists(atPath: Modes.prompterState))
+            } },
+            toast: { [weak self] text in DispatchQueue.main.async { self?.toast.flash(text, seconds: 15) } }))
         runExecOnce()
         installTap()
 
@@ -278,7 +284,8 @@ func printUsage() {
       check [file]           check a config for errors
       apply                  write the config's look and feel into OmniWM now
       status                 show whether the agent runs and has permission
-      update [--check]       install the newest signed release (--check only looks); source builds don't update
+      update [--check]       install the newest signed release now (--check only looks). Signed copies also
+                             update themselves when idle; turn that off with auto_update = false in hyprmac { }
       version
 
     config: \((Paths.config as NSString).abbreviatingWithTildeInPath)
@@ -357,6 +364,7 @@ func cli(_ args: [String]) -> Int32 {
         print("screens: \(NSScreen.screens.map(\.localizedName).joined(separator: ", "))\(laptopOnly ? " (laptop screen only)" : "")")
         if laptopOnly && c.bool("hyprmac:laptop_gaps") == false { print("gaps: off until another screen is connected") }
         if Modes.recordGaps() != nil { print("record mode: on") }
+        print(Updater.Mode(signed: Updater.ownTeamID() != nil, checks: c.bool("hyprmac:check_updates"), automatic: c.bool("hyprmac:auto_update")).line)
         if let version = Updater.pending() { print("update: HyprMac \(version.text) is available; run: hyprctl update") }
         return p == nil ? 1 : 0
     case "update":
