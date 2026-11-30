@@ -6,7 +6,5 @@ profiles.default.center = []
 profiles.default.trailing = ["media", "notifications", "tray", "volume", "wifi", "battery-details", "appearance", "control-center", "system-stats", "clock"]
 
 [profiles.default.workspaceBar]
-# Taller than OmniWM's 32 so icons are bigger and easier to hit; every widget scales with the height.
-height = 40
 # Workspaces with no windows take no room, which leaves space for the tray on the MacBook screen.
 hideEmptyWorkspaces = true

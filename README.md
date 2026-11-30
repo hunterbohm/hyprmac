@@ -151,8 +151,8 @@ where the app's hidden menu bar item sits, on the right side of the screen you c
 - Leave an app out with `tray_hide = Google Drive, Another App` in `hyprmac { }` (app names or bundle IDs).
 - Quit menu bar hiders such as Thaw, Ice or Bartender: the bar shows every item itself.
 - Workspaces with no windows don't show in the bar, which leaves room for the tray on a MacBook.
-- HyprMac's bar is 40 points tall instead of OmniWM's 32, so icons are bigger and easier to click. Change
-  `height` under `[profiles.default.workspaceBar]` in `~/.config/omniwm/shell/shell.toml`.
+- Tray icons are 20 points with a small gap between them, bigger than macOS's own menu bar icons, so they are
+  easy to tell apart and click.
 
 **Light and Dark mode**: the sun or moon next to Control Center switches macOS between Light and Dark, the
 same setting as System Settings → Appearance. Scripts can open `hyprmac://appearance/toggle`, `/light` or `/dark`.
