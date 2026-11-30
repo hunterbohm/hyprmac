@@ -70,7 +70,7 @@ plutil -replace CFBundleVersion -string "${version#v}" "$info"
 # A downloaded app has no clone, so it carries what install.sh needs (it installs this app instead of building one).
 res="$app/Contents/Resources"
 mkdir -p "$res"
-cp "$here/install.sh" "$here/uninstall.sh" "$res/"
+cp "$here/install.sh" "$here/uninstall.sh" "$here/LICENSE" "$res/"
 cp -R "$here/bar" "$here/config" "$res/"
 find "$res" -name .DS_Store -delete
 chmod -R u+rwX,go+rX "$app"
