@@ -159,7 +159,11 @@ final class Daemon: NSObject, NSApplicationDelegate {
         installTap()
 
         // Hyprland reloads on save; poll the config files' timestamps (cheap, and survives editors that replace files).
-        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.checkForChanges() }
+        // The same tick keeps the real macOS menu bar invisible under OmniWM's bar.
+        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.checkForChanges()
+            NativeMenuBar.update()
+        }
         // Screens changing shifts the menu bar height that the top gap is computed from.
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }

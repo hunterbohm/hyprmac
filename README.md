@@ -152,7 +152,9 @@ where the app's hidden menu bar item sits, on the right side of the screen you c
 - Quit menu bar hiders such as Thaw, Ice or Bartender: the bar shows every item itself.
 - Workspaces with no windows don't show in the bar, which leaves room for the tray on a MacBook.
 - The bar has no blurred strip behind it, like the macOS menu bar, and hides while a video or app is full
-  screen.
+  screen. HyprMac keeps the real macOS menu bar invisible under it, so it no longer shows through when the
+  pointer reaches the top of the screen or a menu opens. App menus (File, Edit) stay hidden too, also in full
+  screen; a full-screen app's title bar still slides down.
 - Tray icons are 20 points with a small gap between them, bigger than macOS's own menu bar icons, so they are
   easy to tell apart and click.
 
