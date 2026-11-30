@@ -222,3 +222,9 @@ hyprctl status              is everything running?
 ```
 
 The log is at `~/.local/state/hyprmac/hyprmac.log`.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The bar's battery panel (`bar/battery-details/`) is based on
+[OmniWM](https://github.com/OmniNull/OmniWM)'s battery widget and stays under OmniWM's license, GPL-2.0-only
+([bar/battery-details/LICENSE](bar/battery-details/LICENSE)).
