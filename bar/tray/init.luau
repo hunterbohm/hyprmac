@@ -99,13 +99,14 @@ function render(ctx)
         return ui.box{ w = 0, h = 0 }
     end
     local scale = look.scale(ctx)
-    local size = 16 * scale
-    local cell = math.max(22 * scale, ctx.data.bar.style.height - 10)
-    local row = { gap = 0 }
+    -- Bigger than a macOS menu bar icon (16) with a gap between cells, so neighbours are easy to tell apart.
+    local size = 20 * scale
+    local cell = math.max(26 * scale, ctx.data.bar.style.height - 6)
+    local row = { gap = 3 * scale }
     -- The drawer opens to the left of the arrow, so the arrow and the pinned apps stay put.
     if #drawer > 0 then
         local open = ctx.state.open == true
-        local group = { key = "drawer", gap = 0, animate = MOTION, onHover = hover }
+        local group = { key = "drawer", gap = 3 * scale, animate = MOTION, onHover = hover }
         if open then
             for _, item in drawer do group[#group + 1] = icon(item, false, cell, size) end
         end
