@@ -143,6 +143,11 @@ TRAY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/tray"
 rm -rf "$TRAY_DIR/icons"; mkdir -p "$TRAY_DIR"
 cp "$REPO/bar/tray/init.luau" "$TRAY_DIR/"
 touch "$TRAY_DIR/.hyprmac"
+# Appearance: a Light/Dark mode button (HyprMac does the switch).
+APPEARANCE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/appearance"
+mkdir -p "$APPEARANCE_DIR"
+cp "$REPO/bar/appearance/init.luau" "$APPEARANCE_DIR/"
+touch "$APPEARANCE_DIR/.hyprmac"
 # Notifications: OmniWM's panel can't clear them on macOS 26 (it looks for a macOS 27 helper), so its Clear All
 # and x buttons hide them in the bar instead. That edits OmniWM's own widget, copied fresh each install.
 NOTIFY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/notifications"

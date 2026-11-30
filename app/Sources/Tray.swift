@@ -274,7 +274,7 @@ enum Tray {
 
     /// Gives activation back to the app that had it and runs body on the main thread once HyprMac is no
     /// longer active, waiting at most half a second. `deactivate()` doesn't hand it back on macOS 27.
-    private static func afterSteppingBack(_ body: @escaping () -> Void) {
+    static func afterSteppingBack(_ body: @escaping () -> Void) {
         guard drawnByAgent, NSApp.isActive else { body(); return }
         var observer: NSObjectProtocol?
         var done = false

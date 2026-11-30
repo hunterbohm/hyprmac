@@ -217,10 +217,11 @@ final class Daemon: NSObject, NSApplicationDelegate {
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
-    /// The bar's tray widget opens hyprmac://tray/<bundle>/<index> when you click a menu bar app.
+    /// The bar's tray widget opens hyprmac://tray/<bundle>/<index> when you click a menu bar app, and its
+    /// appearance widget opens hyprmac://appearance/toggle.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "hyprmac" {
-            Tray.handle(url)
+            if url.host == "appearance" { Appearance.handle(url) } else { Tray.handle(url) }
         }
     }
 

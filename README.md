@@ -35,7 +35,7 @@ Both do the same setup:
 - puts `HyprMac.app` in `~/Applications` (built from source, or the signed download);
 - adds `hyprmac` and `hyprctl` to `~/.local/bin`;
 - copies the default config, unless you already have one;
-- puts HyprMac's battery panel and menu bar apps tray in OmniWM's bar;
+- puts HyprMac's battery panel, menu bar apps tray and Light/Dark mode button in OmniWM's bar;
 - starts everything at login.
 
 macOS then asks for two permissions in System Settings → Privacy & Security:
@@ -151,6 +151,11 @@ where the app's hidden menu bar item sits, on the right side of the screen you c
 - Leave an app out with `tray_hide = Google Drive, Another App` in `hyprmac { }` (app names or bundle IDs).
 - Quit menu bar hiders such as Thaw, Ice or Bartender: the bar shows every item itself.
 - Workspaces with no windows don't show in the bar, which leaves room for the tray on a MacBook.
+- HyprMac's bar is 40 points tall instead of OmniWM's 32, so icons are bigger and easier to click. Change
+  `height` under `[profiles.default.workspaceBar]` in `~/.config/omniwm/shell/shell.toml`.
+
+**Light and Dark mode**: the sun or moon next to Control Center switches macOS between Light and Dark, the
+same setting as System Settings → Appearance. Scripts can open `hyprmac://appearance/toggle`, `/light` or `/dark`.
 
 **Notifications**: the bell in OmniWM's bar opens your notifications. On macOS 26 OmniWM can't clear
 them itself (it looks for a part of macOS 27), and its list stops updating.
