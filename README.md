@@ -151,6 +151,8 @@ where the app's hidden menu bar item sits, on the right side of the screen you c
 - Leave an app out with `tray_hide = Google Drive, Another App` in `hyprmac { }` (app names or bundle IDs).
 - Quit menu bar hiders such as Thaw, Ice or Bartender: the bar shows every item itself.
 - Workspaces with no windows don't show in the bar, which leaves room for the tray on a MacBook.
+- The bar has no blurred strip behind it, like the macOS menu bar, and hides while a video or app is full
+  screen.
 - Tray icons are 20 points with a small gap between them, bigger than macOS's own menu bar icons, so they are
   easy to tell apart and click.
 
