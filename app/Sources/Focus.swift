@@ -187,19 +187,39 @@ enum Focus {
         }
     }
 
-    /// Queue. Rereads the Focus files when their dates change.
+    /// Queue. Rereads the Focus files when their dates change, and every second while HyprMac can't read them:
+    /// macOS lets an app without Full Disk Access see a file's date but not open it.
     private static func refresh() {
-        let fm = FileManager.default
-        func stamp(_ name: String) -> Date?? {
-            do {
-                return try fm.attributesOfItem(atPath: db.appendingPathComponent(name).path)[.modificationDate] as? Date
-            } catch let e as NSError {
-                let missing = e.code == NSFileReadNoSuchFileError
-                    || (e.userInfo[NSUnderlyingErrorKey] as? NSError)?.code == Int(ENOENT)
-                return missing ? .some(nil) : nil   // nil: no access
+        func stamp(_ name: String) -> Date? {
+            try? FileManager.default.attributesOfItem(atPath: db.appendingPathComponent(name).path)[.modificationDate] as? Date
+        }
+        let modesDate = stamp("ModeConfigurations.json"), assertionsDate = stamp("Assertions.json")
+        var denied = false
+        // A file that fails to read or parse (caught mid-write) keeps what was read before, and its date isn't
+        // kept, so the next tick tries again.
+        if !access || modesDate != modesStamp || modesDate == nil {
+            switch read(db.appendingPathComponent("ModeConfigurations.json")) {
+            case .record(let record):
+                modesStamp = modesDate
+                let read = modes(from: record)
+                if read != modes {
+                    modes = read
+                    Log.write("focus: modes \(read.map(\.name).joined(separator: ", "))")
+                }
+            case .denied: denied = true
+            case .unreadable: break
             }
         }
-        guard let modesDate = stamp("ModeConfigurations.json"), let assertionsDate = stamp("Assertions.json") else {
+        if !denied, !access || assertionsDate != assertionsStamp || assertionsDate == nil {
+            switch read(db.appendingPathComponent("Assertions.json")) {
+            case .record(let record):
+                assertionsStamp = assertionsDate
+                readAssertions(record)
+            case .denied: denied = true
+            case .unreadable: break
+            }
+        }
+        if denied {
             if access { Log.write("focus: no access to the Focus files; HyprMac needs Full Disk Access") }
             access = false
             // Forget what was read before, so the bar falls back to Apple's Focus item.
@@ -208,31 +228,28 @@ enum Focus {
         }
         if !access { Log.write("focus: reading the Focus files") }
         access = true
-        // A file that is missing reads as empty. One that fails to read or parse (caught mid-write) keeps what
-        // was read before, and its date isn't kept, so the next tick tries again.
-        if modesDate != modesStamp || modesDate == nil,
-           let record = modesDate == nil ? [:] : store("ModeConfigurations.json") {
-            modesStamp = modesDate
-            let read = modes(from: record)
-            if read != modes {
-                modes = read
-                Log.write("focus: modes \(read.map(\.name).joined(separator: ", "))")
-            }
-        }
-        if assertionsDate != assertionsStamp || assertionsDate == nil,
-           let record = assertionsDate == nil ? [:] : store("Assertions.json") {
-            assertionsStamp = assertionsDate
-            readAssertions(record)
-        }
         if let p = pending, p.mode == asserted || p.deadline < Date() { pending = nil }
     }
 
-    /// The first record of one of the Focus files.
-    private static func store(_ name: String) -> [String: Any]? {
-        guard let data = try? Data(contentsOf: db.appendingPathComponent(name)),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let records = root["data"] as? [[String: Any]] else { return nil }
-        return records.first ?? [:]
+    enum Read {
+        case record([String: Any])
+        case denied         // no Full Disk Access
+        case unreadable     // half written, or not the shape HyprMac knows
+    }
+
+    /// The first record of one of the Focus files. A missing file reads as an empty record.
+    static func read(_ url: URL) -> Read {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let e as NSError {
+            let posix = (e.userInfo[NSUnderlyingErrorKey] as? NSError)?.code
+            if e.code == NSFileReadNoSuchFileError || posix == Int(ENOENT) { return .record([:]) }
+            return e.code == NSFileReadNoPermissionError || posix == Int(EPERM) || posix == Int(EACCES) ? .denied : .unreadable
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let records = root["data"] as? [[String: Any]] else { return .unreadable }
+        return .record(records.first ?? [:])
     }
 
     /// The modes in ModeConfigurations.json's first record, oldest first (Do Not Disturb comes first).
