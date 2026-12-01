@@ -386,7 +386,8 @@ enum Focus {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         stop.cancel()
-        if p.terminationReason == .uncaughtSignal { return (false, "timed out after \(Int(timeout)) s") }
+        // `stop` sends SIGTERM; a crash ends on another signal and keeps what it printed.
+        if p.terminationReason == .uncaughtSignal, p.terminationStatus == SIGTERM { return (false, "timed out after \(Int(timeout)) s") }
         return (p.terminationStatus == 0, String(decoding: data, as: UTF8.self))
     }
 
