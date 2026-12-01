@@ -115,5 +115,21 @@ let toggleWork = steps[4]["WFWorkflowActionParameters"] as? [String: Any]
 expect((toggleWork?["FocusModes"] as? [String: Any])?["Identifier"] as? String == "com.apple.focus.work" && toggleWork?["Operation"] as? String == "Toggle", "focus shortcut: toggles that mode")
 expect((try? PropertyListSerialization.data(fromPropertyList: flow, format: .binary, options: 0)) != nil, "focus shortcut: writes as a property list")
 
+// Focus files: macOS lets an app without Full Disk Access see the file but not open it
+let focusDir = FileManager.default.temporaryDirectory.appendingPathComponent("hyprmac-focus-test-\(UUID().uuidString)")
+try! FileManager.default.createDirectory(at: focusDir, withIntermediateDirectories: true)
+let goodFile = focusDir.appendingPathComponent("good.json"), lockedFile = focusDir.appendingPathComponent("locked.json"),
+    halfFile = focusDir.appendingPathComponent("half.json")
+try! Data(#"{"data":[{"storeAssertionRecords":[]}],"header":{}}"#.utf8).write(to: goodFile)
+try! Data(#"{"data":[{"#.utf8).write(to: halfFile)
+try! Data("{}".utf8).write(to: lockedFile)
+try! FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: lockedFile.path)
+if case .record(let r) = Focus.read(goodFile) { expect(r["storeAssertionRecords"] != nil, "focus file: first record read") } else { expect(false, "focus file: first record read") }
+if case .denied = Focus.read(lockedFile) { expect(true, "focus file: can't open it means no access") } else { expect(false, "focus file: can't open it means no access") }
+if case .unreadable = Focus.read(halfFile) { expect(true, "focus file: half written means try again") } else { expect(false, "focus file: half written means try again") }
+if case .record(let r) = Focus.read(focusDir.appendingPathComponent("none.json")) { expect(r.isEmpty, "focus file: missing reads as empty") } else { expect(false, "focus file: missing reads as empty") }
+try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: lockedFile.path)
+try? FileManager.default.removeItem(at: focusDir)
+
 print(failures == 0 ? "all passed" : "\(failures) failed")
 exit(failures == 0 ? 0 : 1)
