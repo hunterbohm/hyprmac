@@ -110,7 +110,8 @@ let flow = Focus.workflow(Array(focusModes.prefix(2)))
 let steps = flow["WFWorkflowActions"] as? [[String: Any]] ?? []
 let ids = steps.map { $0["WFWorkflowActionIdentifier"] as? String ?? "" }
 expect(ids == ["is.workflow.actions.conditional", "is.workflow.actions.dnd.set", "is.workflow.actions.conditional",
-               "is.workflow.actions.conditional", "is.workflow.actions.dnd.set", "is.workflow.actions.conditional"], "focus shortcut: If, Toggle, End If per mode")
+               "is.workflow.actions.conditional", "is.workflow.actions.dnd.set", "is.workflow.actions.conditional",
+               "is.workflow.actions.output"], "focus shortcut: If, Toggle, End If per mode, then Stop and Output")
 let toggleWork = steps[4]["WFWorkflowActionParameters"] as? [String: Any]
 expect((toggleWork?["FocusModes"] as? [String: Any])?["Identifier"] as? String == "com.apple.focus.work" && toggleWork?["Operation"] as? String == "Toggle", "focus shortcut: toggles that mode")
 expect((try? PropertyListSerialization.data(fromPropertyList: flow, format: .binary, options: 0)) != nil, "focus shortcut: writes as a property list")
