@@ -222,6 +222,15 @@ enum Tray {
         let frame: CGRect
         let desktop: CGRect     // below the menu bar, above the Dock
         let all: [CGRect]       // every screen, to tell which one a menu bar item sits on
+
+        /// Read when a bar link opens: the click just happened, so the pointer is still on the bar that was clicked.
+        static func underPointer() -> ClickScreen? {
+            let mouse = NSEvent.mouseLocation
+            return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }.map {
+                ClickScreen(name: $0.localizedName, uuid: Screens.uuid($0), frame: Screens.axFrame($0.frame),
+                            desktop: Screens.axFrame($0.visibleFrame), all: NSScreen.screens.map { Screens.axFrame($0.frame) })
+            }
+        }
     }
 
     /// Open a menu bar item's menu, as clicking it in the macOS menu bar would. With more than one screen,
@@ -261,12 +270,7 @@ enum Tray {
             Log.write("tray: ignored a hyprmac:// link that didn't come from the bar")
             return
         }
-        // The click just happened, so the pointer is still on the bar that was clicked.
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }.map {
-            ClickScreen(name: $0.localizedName, uuid: Screens.uuid($0), frame: Screens.axFrame($0.frame),
-                        desktop: Screens.axFrame($0.visibleFrame), all: NSScreen.screens.map { Screens.axFrame($0.frame) })
-        }
+        let screen = ClickScreen.underPointer()
         // Opening the link brings HyprMac forward. On macOS 27 a menu that opens then closes again as soon as
         // macOS hands activation back to the app you were in, so HyprMac hands it back first.
         afterSteppingBack { press(parts[1], from: screen) }
@@ -294,7 +298,7 @@ enum Tray {
 
     /// Whether a menu bar item, or a whole bar, is in this screen's menu bar: the screen beside or under which it sits.
     /// A hidden menu bar puts its items just above the top of the screen.
-    private static func isOn(_ s: ClickScreen, _ f: CGRect) -> Bool {
+    static func isOn(_ s: ClickScreen, _ f: CGRect) -> Bool {
         let holders = s.all.filter { f.midX >= $0.minX && f.midX < $0.maxX }
         let nearest = holders.min { abs($0.minY - f.midY) < abs($1.minY - f.midY) }
         return nearest == s.frame
@@ -302,7 +306,7 @@ enum Tray {
 
     /// Make the clicked screen's menu bar the active one, the way a click on that screen does: focus its
     /// window through OmniWM, or click its bare desktop when it has none. Returns a note for the log.
-    private static func moveMenuBar(to s: ClickScreen, until arrived: () -> Bool) -> String {
+    static func moveMenuBar(to s: ClickScreen, until arrived: () -> Bool) -> String {
         func moved() -> Bool {
             for _ in 0..<20 {   // about a second
                 if arrived() { return true }
@@ -380,12 +384,12 @@ enum Tray {
 
     // MARK: Accessibility helpers
 
-    private static func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+    static func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
         var v: CFTypeRef?
         return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
     }
 
-    private static func children(_ e: AXUIElement) -> [AXUIElement] {
+    static func children(_ e: AXUIElement) -> [AXUIElement] {
         attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? []
     }
 
@@ -395,7 +399,7 @@ enum Tray {
         return AXUIElementGetPid(e, &p) == .success ? p : 0
     }
 
-    private static func frame(_ e: AXUIElement) -> CGRect {
+    static func frame(_ e: AXUIElement) -> CGRect {
         var p = CGPoint.zero, s = CGSize.zero
         if let v = attr(e, kAXPositionAttribute), CFGetTypeID(v) == AXValueGetTypeID() { AXValueGetValue(v as! AXValue, .cgPoint, &p) }
         if let v = attr(e, kAXSizeAttribute), CFGetTypeID(v) == AXValueGetTypeID() { AXValueGetValue(v as! AXValue, .cgSize, &s) }

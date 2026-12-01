@@ -3,7 +3,7 @@
 # in it, next to the volume and Wi-Fi.
 # No window title in the middle: it crowds the tray and sits under the MacBook's notch.
 profiles.default.center = []
-profiles.default.trailing = ["media", "notifications", "tray", "volume", "wifi", "battery-details", "appearance", "control-center", "system-stats", "clock"]
+profiles.default.trailing = ["media", "notifications", "tray", "volume", "wifi", "battery-details", "appearance", "focus", "control-center", "system-stats", "clock"]
 
 [profiles.default.workspaceBar]
 # No blurred strip behind the bar, like the macOS menu bar.

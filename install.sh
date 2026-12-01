@@ -148,6 +148,11 @@ APPEARANCE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/appearanc
 mkdir -p "$APPEARANCE_DIR"
 cp "$REPO/bar/appearance/init.luau" "$APPEARANCE_DIR/"
 touch "$APPEARANCE_DIR/.hyprmac"
+# Focus: a button that opens Apple's Focus list (HyprMac opens it through Control Center).
+FOCUS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/focus"
+mkdir -p "$FOCUS_DIR"
+cp "$REPO/bar/focus/init.luau" "$FOCUS_DIR/"
+touch "$FOCUS_DIR/.hyprmac"
 # Notifications: OmniWM's panel can't clear them on macOS 26 (it looks for a macOS 27 helper), so its Clear All
 # and x buttons hide them in the bar instead. That edits OmniWM's own widget, copied fresh each install.
 NOTIFY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/notifications"
