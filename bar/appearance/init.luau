@@ -11,6 +11,7 @@ function render(ctx)
         onClick = function()
             omniwm.open("hyprmac://appearance/toggle")
         end,
-        look.glyph{ name = if dark then "moon.fill" else "sun.max.fill", size = look.px(ctx, "symbol") },
+        -- Apple's own Dark Mode symbol: the moon is the Focus button's, as in Control Center.
+        look.glyph{ name = "circle.lefthalf.filled", size = look.px(ctx, "symbol") },
     })
 end

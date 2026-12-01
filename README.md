@@ -35,7 +35,7 @@ Both do the same setup:
 - puts `HyprMac.app` in `~/Applications` (built from source, or the signed download);
 - adds `hyprmac` and `hyprctl` to `~/.local/bin`;
 - copies the default config, unless you already have one;
-- puts HyprMac's battery panel, menu bar apps tray and Light/Dark mode button in OmniWM's bar;
+- puts HyprMac's battery panel, menu bar apps tray, Light/Dark mode button and Focus button in OmniWM's bar;
 - starts everything at login.
 
 macOS then asks for two permissions in System Settings → Privacy & Security:
@@ -158,8 +158,13 @@ where the app's hidden menu bar item sits, on the right side of the screen you c
 - Tray icons are 20 points with a small gap between them, bigger than macOS's own menu bar icons, so they are
   easy to tell apart and click.
 
-**Light and Dark mode**: the sun or moon next to Control Center switches macOS between Light and Dark, the
-same setting as System Settings → Appearance. Scripts can open `hyprmac://appearance/toggle`, `/light` or `/dark`.
+**Light and Dark mode**: the half-filled circle next to Control Center switches macOS between Light and Dark,
+the same setting as System Settings → Appearance. Scripts can open `hyprmac://appearance/toggle`, `/light` or `/dark`.
+
+**Focus**: the moon opens Apple's Focus list (Do Not Disturb, Work, Sleep and your other modes, with their
+timers), the same list as in Control Center, so you can turn a Focus on or off. The moon fills in while a Focus
+is on. That needs Control Center's Focus menu bar setting at its default, Show When Active: with Always Show,
+macOS doesn't say whether one is on. Scripts can open `hyprmac://focus`.
 
 **Notifications**: the bell in OmniWM's bar opens your notifications. On macOS 26 OmniWM can't clear
 them itself (it looks for a part of macOS 27), and its list stops updating.

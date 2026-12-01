@@ -159,10 +159,11 @@ final class Daemon: NSObject, NSApplicationDelegate {
         installTap()
 
         // Hyprland reloads on save; poll the config files' timestamps (cheap, and survives editors that replace files).
-        // The same tick keeps the real macOS menu bar invisible under OmniWM's bar.
+        // The same tick keeps the real macOS menu bar invisible under OmniWM's bar and lights the Focus button.
         Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.checkForChanges()
             NativeMenuBar.update()
+            Focus.update()
         }
         // Screens changing shifts the menu bar height that the top gap is computed from.
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
@@ -221,11 +222,15 @@ final class Daemon: NSObject, NSApplicationDelegate {
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
-    /// The bar's tray widget opens hyprmac://tray/<bundle>/<index> when you click a menu bar app, and its
-    /// appearance widget opens hyprmac://appearance/toggle.
+    /// The bar's tray widget opens hyprmac://tray/<bundle>/<index> when you click a menu bar app, its
+    /// appearance widget hyprmac://appearance/toggle, and its focus widget hyprmac://focus.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "hyprmac" {
-            if url.host == "appearance" { Appearance.handle(url) } else { Tray.handle(url) }
+            switch url.host {
+            case "appearance": Appearance.handle(url)
+            case "focus": Focus.handle(url)
+            default: Tray.handle(url)
+            }
         }
     }
 
