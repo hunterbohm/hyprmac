@@ -386,11 +386,14 @@ enum Focus {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         stop.cancel()
+        // `stop` sends SIGTERM; a crash ends on another signal and keeps what it printed.
+        if p.terminationReason == .uncaughtSignal, p.terminationStatus == SIGTERM { return (false, "timed out after \(Int(timeout)) s") }
         return (p.terminationStatus == 0, String(decoding: data, as: UTF8.self))
     }
 
-    /// The shortcut: for each mode, "If Shortcut Input is <mode>, Toggle <mode>". Shortcuts' Set Focus action
-    /// takes a fixed mode, so the mode can't come straight from the input.
+    /// The shortcut: for each mode, "If Shortcut Input is <mode>, Toggle <mode>", then "Stop and Output" with
+    /// nothing. Shortcuts' Set Focus action takes a fixed mode, so the mode can't come straight from the input.
+    /// Without the last step `shortcuts run` stayed open about 20 s after the switch, until macOS added it itself.
     static func workflow(_ modes: [Mode]) -> [String: Any] {
         let input: [String: Any] = [
             "WFSerializationType": "WFTextTokenAttachment",
@@ -414,6 +417,7 @@ enum Focus {
                 "GroupingIdentifier": group, "WFControlFlowMode": 2,
             ]])
         }
+        actions.append(["WFWorkflowActionIdentifier": "is.workflow.actions.output", "WFWorkflowActionParameters": [String: Any]()])
         return [
             "WFWorkflowName": shortcutName,
             "WFWorkflowClientVersion": "2607.0.2",
