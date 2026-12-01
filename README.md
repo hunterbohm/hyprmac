@@ -161,10 +161,16 @@ where the app's hidden menu bar item sits, on the right side of the screen you c
 **Light and Dark mode**: the half-filled circle next to Control Center switches macOS between Light and Dark,
 the same setting as System Settings → Appearance. Scripts can open `hyprmac://appearance/toggle`, `/light` or `/dark`.
 
-**Focus**: the moon opens Apple's Focus list (Do Not Disturb, Work, Sleep and your other modes, with their
-timers), the same list as in Control Center, so you can turn a Focus on or off. The moon fills in while a Focus
-is on. That needs Control Center's Focus menu bar setting at its default, Show When Active: with Always Show,
-macOS doesn't say whether one is on. Scripts can open `hyprmac://focus`.
+**Focus**: the moon opens a Focus panel in the bar with your modes (Do Not Disturb, Work, Sleep and the
+rest) and their icons. Click one to turn it on, or the one that is on to turn it off. While a Focus is on, the
+moon becomes that mode's icon in its color, within a second. Two things to set up once, both from the panel:
+- **Full Disk Access** for HyprMac (System Settings → Privacy & Security), to read your modes and which one is
+  on: macOS keeps them in `~/Library/DoNotDisturb`, which needs it.
+- **Add the HyprMac Focus shortcut**: the panel makes it, and Shortcuts asks you to add it. Shortcuts is the
+  only way macOS lets an app other than Apple's switch Focus. When you add a Focus mode, the panel asks you to
+  add the shortcut again (choose Replace).
+
+A Focus that a schedule turned on shows as a filled moon. Scripts can open `hyprmac://focus/toggle/<mode id>`.
 
 **Notifications**: the bell in OmniWM's bar opens your notifications. On macOS 26 OmniWM can't clear
 them itself (it looks for a part of macOS 27), and its list stops updating.

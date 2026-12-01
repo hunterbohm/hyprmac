@@ -1,6 +1,6 @@
 import Foundation
 
-// Run with app/test.sh. Checks the update rules that decide when HyprMac installs itself.
+// Run with app/test.sh. Checks the update rules that decide when HyprMac installs itself, and how it reads Focus.
 // main.swift is not compiled here, so the one thing the other files expect from it is declared below.
 let hyprmacVersion = "0.2.0"
 
@@ -85,6 +85,35 @@ expect(good.ran == "--no-wait\n", "installer job runs the app's own install.sh -
 expect(good.failedMarker == nil && !good.stagedLeft && !good.jobLeft, "installer job success: no failed marker, staged app cleared, job removed")
 let bad = installerJobTest(installScript: "#!/bin/bash\nexit 3\n", version: "0.3.0")
 expect(bad.failedMarker == "0.3.0" && !bad.stagedLeft && !bad.jobLeft, "installer job failure: version marked failed, staged app cleared, job removed")
+
+// Focus: reading macOS's Focus files (shapes copied from macOS 26.5) and the shortcut list
+let modeStore: [String: Any] = ["modeConfigurations": [
+    "com.apple.focus.work": ["created": 200.0, "mode": ["name": "Work", "symbolImageName": "briefcase.fill", "tintColorName": "systemTealColor"]],
+    "com.apple.donotdisturb.mode.default": ["created": 100.0, "mode": ["name": "Do Not Disturb", "symbolImageName": "moon.fill", "tintColorName": "systemIndigoColor"]],
+    "com.apple.focus.made-up": ["created": 300.0, "mode": ["name": "Made Up", "symbolImageName": "no.such.symbol.here", "tintColorName": "noSuchColor"]],
+]]
+let focusModes = Focus.modes(from: modeStore)
+expect(focusModes.map(\.id) == ["com.apple.donotdisturb.mode.default", "com.apple.focus.work", "com.apple.focus.made-up"], "focus modes: oldest first")
+expect(focusModes[0].symbol == "moon.fill" && focusModes[0].tint.hasPrefix("#") && focusModes[0].tint.count == 7, "focus mode: symbol kept, tint as #RRGGBB")
+expect(focusModes[2].symbol == "moon.fill" && focusModes[2].tint == "accent", "focus mode: unknown symbol and color fall back")
+let onStore: [String: Any] = ["storeAssertionRecords": [
+    ["assertionStartDateTimestamp": 10.0, "assertionDetails": ["assertionDetailsModeIdentifier": "com.apple.focus.work"]],
+    ["assertionStartDateTimestamp": 20.0, "assertionDetails": ["assertionDetailsModeIdentifier": "com.apple.donotdisturb.mode.default"]],
+]]
+expect(Focus.activeMode(in: onStore) == "com.apple.donotdisturb.mode.default", "focus: the newest record is the mode that is on")
+let offStore: [String: Any] = ["storeInvalidationRecords": [["invalidationDateTimestamp": 30.0], ["invalidationDateTimestamp": 40.0]]]
+expect(Focus.activeMode(in: offStore) == nil, "focus: no records means off")
+expect(Focus.lastEnd(in: offStore) == Date(timeIntervalSinceReferenceDate: 40), "focus: the newest invalidation is when it ended")
+let listed = Focus.shortcutList("HyprMac Focus (8F9F9420-D613-48A0-85F8-E4EB9EBD4297)\nMy (odd) one (A72F1DEB)\nno identifier\n")
+expect(listed == ["8F9F9420-D613-48A0-85F8-E4EB9EBD4297": "HyprMac Focus", "A72F1DEB": "My (odd) one"], "shortcut list: name and identifier per line")
+let flow = Focus.workflow(Array(focusModes.prefix(2)))
+let steps = flow["WFWorkflowActions"] as? [[String: Any]] ?? []
+let ids = steps.map { $0["WFWorkflowActionIdentifier"] as? String ?? "" }
+expect(ids == ["is.workflow.actions.conditional", "is.workflow.actions.dnd.set", "is.workflow.actions.conditional",
+               "is.workflow.actions.conditional", "is.workflow.actions.dnd.set", "is.workflow.actions.conditional"], "focus shortcut: If, Toggle, End If per mode")
+let toggleWork = steps[4]["WFWorkflowActionParameters"] as? [String: Any]
+expect((toggleWork?["FocusModes"] as? [String: Any])?["Identifier"] as? String == "com.apple.focus.work" && toggleWork?["Operation"] as? String == "Toggle", "focus shortcut: toggles that mode")
+expect((try? PropertyListSerialization.data(fromPropertyList: flow, format: .binary, options: 0)) != nil, "focus shortcut: writes as a property list")
 
 print(failures == 0 ? "all passed" : "\(failures) failed")
 exit(failures == 0 ? 0 : 1)

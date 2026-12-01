@@ -298,7 +298,7 @@ enum Tray {
 
     /// Whether a menu bar item, or a whole bar, is in this screen's menu bar: the screen beside or under which it sits.
     /// A hidden menu bar puts its items just above the top of the screen.
-    static func isOn(_ s: ClickScreen, _ f: CGRect) -> Bool {
+    private static func isOn(_ s: ClickScreen, _ f: CGRect) -> Bool {
         let holders = s.all.filter { f.midX >= $0.minX && f.midX < $0.maxX }
         let nearest = holders.min { abs($0.minY - f.midY) < abs($1.minY - f.midY) }
         return nearest == s.frame
@@ -306,7 +306,7 @@ enum Tray {
 
     /// Make the clicked screen's menu bar the active one, the way a click on that screen does: focus its
     /// window through OmniWM, or click its bare desktop when it has none. Returns a note for the log.
-    static func moveMenuBar(to s: ClickScreen, until arrived: () -> Bool) -> String {
+    private static func moveMenuBar(to s: ClickScreen, until arrived: () -> Bool) -> String {
         func moved() -> Bool {
             for _ in 0..<20 {   // about a second
                 if arrived() { return true }
@@ -399,7 +399,7 @@ enum Tray {
         return AXUIElementGetPid(e, &p) == .success ? p : 0
     }
 
-    static func frame(_ e: AXUIElement) -> CGRect {
+    private static func frame(_ e: AXUIElement) -> CGRect {
         var p = CGPoint.zero, s = CGSize.zero
         if let v = attr(e, kAXPositionAttribute), CFGetTypeID(v) == AXValueGetTypeID() { AXValueGetValue(v as! AXValue, .cgPoint, &p) }
         if let v = attr(e, kAXSizeAttribute), CFGetTypeID(v) == AXValueGetTypeID() { AXValueGetValue(v as! AXValue, .cgSize, &s) }
