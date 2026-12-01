@@ -208,17 +208,21 @@ enum Focus {
         }
         if !access { Log.write("focus: reading the Focus files") }
         access = true
-        if modesDate != modesStamp || modesDate == nil {
+        // A file that is missing reads as empty. One that fails to read or parse (caught mid-write) keeps what
+        // was read before, and its date isn't kept, so the next tick tries again.
+        if modesDate != modesStamp || modesDate == nil,
+           let record = modesDate == nil ? [:] : store("ModeConfigurations.json") {
             modesStamp = modesDate
-            let read = modes(from: store("ModeConfigurations.json") ?? [:])
+            let read = modes(from: record)
             if read != modes {
                 modes = read
                 Log.write("focus: modes \(read.map(\.name).joined(separator: ", "))")
             }
         }
-        if assertionsDate != assertionsStamp || assertionsDate == nil {
+        if assertionsDate != assertionsStamp || assertionsDate == nil,
+           let record = assertionsDate == nil ? [:] : store("Assertions.json") {
             assertionsStamp = assertionsDate
-            readAssertions()
+            readAssertions(record)
         }
         if let p = pending, p.mode == asserted || p.deadline < Date() { pending = nil }
     }
@@ -228,7 +232,7 @@ enum Focus {
         guard let data = try? Data(contentsOf: db.appendingPathComponent(name)),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let records = root["data"] as? [[String: Any]] else { return nil }
-        return records.first
+        return records.first ?? [:]
     }
 
     /// The modes in ModeConfigurations.json's first record, oldest first (Do Not Disturb comes first).
@@ -244,8 +248,7 @@ enum Focus {
         }.sorted { ($0.created, $0.name) < ($1.created, $1.name) }
     }
 
-    private static func readAssertions() {
-        let read = store("Assertions.json") ?? [:]
+    private static func readAssertions(_ read: [String: Any]) {
         let mode = activeMode(in: read)
         if let ended = lastEnd(in: read) { lastOff = ended }
         if mode != asserted { Log.write("focus: \(mode ?? "off")") }
