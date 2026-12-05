@@ -248,6 +248,15 @@ if let f = try? SettingsFile(settingsText) {
     expect(list[0].string("displayName") == "Desk" && list[0].find("monitorAssignment")?.string("type") == "specificDisplay"
            && list[0].string("layoutType") == "niri",
            "workspaces: a rule without a monitor keeps a display-specific workspace's assignment and label, and sets its layout")
+    let named = try! SettingsFile(settingsText)
+    let webConf = NSTemporaryDirectory() + "hyprmac-ws-web-\(getpid()).conf"
+    try? "workspace = 1, name:Web\n".write(toFile: webConf, atomically: true, encoding: .utf8)
+    OmniSettings.applyWorkspaces(HyprConfig.load(path: webConf), named.settings)
+    try? FileManager.default.removeItem(atPath: webConf)
+    if case .table(let first)? = named.settings.find("workspaces")?.items.first {
+        expect(first.string("displayName") == "Web" && first.find("monitorAssignment")?.string("type") == "specificDisplay",
+               "workspaces: a rule's name: renames a display-specific workspace and keeps its assignment")
+    } else { expect(false, "workspaces: a rule's name: renames a display-specific workspace and keeps its assignment") }
     expect(list[1].string("name") == "3" && list[1].string("layoutType") == "niri" && list[1].find("monitorAssignment")?.string("type") == "secondary",
            "workspaces: a new workspace gets the rule's monitor and layout")
 }

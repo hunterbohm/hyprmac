@@ -543,9 +543,13 @@ enum OmniSettings {
             guard rule != nil || hasLayout else { continue }
             ws["layoutType"] = .string(rule?.layout.map(layoutName) ?? "default")
             guard let rule else { continue }
-            // A display-specific workspace whose rule names no monitor stays as OmniWM stored it, label included.
+            // A display-specific workspace whose rule names no monitor keeps OmniWM's assignment, and its label
+            // unless the rule gives one.
             let specific = ws.find("monitorAssignment")?.string("type") == "specificDisplay"
-            if rule.monitor == nil && specific { continue }
+            if rule.monitor == nil && specific {
+                if let name = rule.name, !name.isEmpty { ws["displayName"] = .string(name) }
+                continue
+            }
             ws["displayName"] = rule.name.flatMap { $0.isEmpty ? nil : .string($0) }
             if let m = rule.monitor?.lowercased(), ["main", "secondary", "tertiary"].contains(m) {
                 ws["monitorAssignment"] = .table(LuauTable(fields: ["type": .string(m)]))
