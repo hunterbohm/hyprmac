@@ -16,7 +16,7 @@ OMNI_LABEL="com.hunterbohm.hyprmac.omniwm"
 DEVICES_LABEL="com.hunterbohm.hyprmac.devices"
 SHARE_DIR="$HOME/.local/share/hyprmac"
 WIDGET_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/battery-details"
-OMNI_SETTINGS="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/settings.toml"
+OMNI_SETTINGS="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/settings.luau"
 PURGE=0 REMOVE_OMNI=0
 for arg in "$@"; do
   case "$arg" in
@@ -40,9 +40,9 @@ if [[ -f "$WIDGET_DIR/.hyprmac" ]]; then
   rm -rf "$WIDGET_DIR"
   say "Put OmniWM's own battery panel back"
 fi
-SHELL_TOML="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/shell.toml"
-if [[ -f "$SHELL_TOML" ]] && grep -q '^# HyprMac bar layout' "$SHELL_TOML"; then
-  rm -f "$SHELL_TOML"
+SHELL_LUAU="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/shell.luau"
+if [[ -f "$SHELL_LUAU" ]] && grep -q '^-- HyprMac bar layout' "$SHELL_LUAU"; then
+  rm -f "$SHELL_LUAU"
   say "Put OmniWM's own bar layout back"
 fi
 TRAY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/tray"
@@ -59,7 +59,7 @@ rm -rf "$SHARE_DIR"
 if [[ -f "$OMNI_SETTINGS.hyprmac-backup" ]]; then
   cp "$OMNI_SETTINGS" "$OMNI_SETTINGS.hyprmac-last" 2>/dev/null || true
   mv "$OMNI_SETTINGS.hyprmac-backup" "$OMNI_SETTINGS"
-  say "Restored OmniWM's earlier settings (HyprMac's version saved as settings.toml.hyprmac-last)"
+  say "Restored OmniWM's earlier settings (HyprMac's version saved as settings.luau.hyprmac-last)"
 fi
 
 if pgrep -x OmniWM >/dev/null; then

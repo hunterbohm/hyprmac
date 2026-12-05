@@ -12,8 +12,8 @@ enum Paths {
     static let pidFile = stateDir + "/hyprmac.pid"
     static let execOnceStamp = stateDir + "/exec-once.boot"
     static let omniSettings: String = {
-        if let x = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"], x.hasPrefix("/") { return x + "/omniwm/settings.toml" }
-        return home + "/.config/omniwm/settings.toml"
+        if let x = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"], x.hasPrefix("/") { return x + "/omniwm/settings.luau" }
+        return home + "/.config/omniwm/settings.luau"
     }()
     /// OmniWM's notifications widget, ejected into the user's config and patched by bar/notifications-patch.py.
     static let notificationsWidget: String = {

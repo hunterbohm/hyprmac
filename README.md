@@ -195,7 +195,8 @@ mistake, a red bar at the top of the screen shows the line number and what's wro
 Supported Hyprland syntax:
 
 - `$variables`, `source = file`, `exec-once`, `exec`.
-- `bind` with the `l r e n m t i d s o` flags: `binde` repeats while held, `bindm` binds the mouse, and
+- `bind` with the `l r e n m t i d s o` flags: `binde` repeats while held, `bindm` binds the mouse (OmniWM 0.9
+  dropped the setting for which key the drag needs, so HyprMac can no longer pass it on), and
   `bindd` takes a description.
 - `submap`, `unbind`, and `workspace = N, monitor:..., layout:..., name:...`.
 - These sections:

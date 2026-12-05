@@ -3,7 +3,7 @@
 This repo makes a Mac feel like Hyprland. A small Swift agent (`app/Sources`) reads
 `~/.config/hyprmac/hyprland.conf`, catches bound keys with a CGEvent tap, and runs each Hyprland
 dispatcher through OmniWM's `omniwmctl`. It also writes the look-and-feel settings into OmniWM's
-`~/.config/omniwm/settings.toml`. The README covers user-facing behavior.
+`~/.config/omniwm/settings.luau` (OmniWM 0.9 and later; it stopped reading `settings.toml`). The README covers user-facing behavior.
 
 ## Before you change code
 
@@ -23,7 +23,8 @@ dispatcher through OmniWM's `omniwmctl`. It also writes the look-and-feel settin
 - Test in the hidden Mac (`ssh mini hidden-mac <job> ...`), never on Hunter's own screen. The test
   helpers (key and mouse sender, TCC grant script) live in the session scratch folder, not in this repo.
   Never run `osascript` against System Events there: it hangs on a hidden permission prompt.
-- OmniWM's `settings.toml` uses a strict schema. Only set keys that exist in OmniWM's defaults, and keep
+- OmniWM's `settings.luau` uses a strict schema (types in OmniWM.app's `omniwm-config.d.luau`). Only set keys
+  that exist there, and keep
   its own hotkeys off (`hotkeysEnabled = false`) so the two don't fight over keys.
 - `omniwmctl` frames use a bottom-left origin (Cocoa coordinates), so in its output a larger `y` is
   higher on the screen.

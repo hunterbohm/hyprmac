@@ -1,6 +1,7 @@
 import Foundation
 
-// Run with app/test.sh. Checks the update rules that decide when HyprMac installs itself, and how it reads Focus.
+// Run with app/test.sh. Checks the update rules that decide when HyprMac installs itself, how it reads Focus, and
+// how it reads and writes OmniWM's settings.luau.
 // main.swift is not compiled here, so the one thing the other files expect from it is declared below.
 let hyprmacVersion = "0.2.0"
 
@@ -131,6 +132,134 @@ if case .unreadable = Focus.read(halfFile) { expect(true, "focus file: half writ
 if case .record(let r) = Focus.read(focusDir.appendingPathComponent("none.json")) { expect(r.isEmpty, "focus file: missing reads as empty") } else { expect(false, "focus file: missing reads as empty") }
 try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: lockedFile.path)
 try? FileManager.default.removeItem(at: focusDir)
+
+// OmniWM's settings.luau: read and written back unchanged, in OmniWM's own layout (shapes copied from OmniWM 0.9)
+let settingsText = """
+--!strict
+local settings: OmniWMSettings = {
+    borders = {
+        color = {
+            alpha = 0.6667,
+            blue = 1,
+            green = 0.5529,
+            red = 0.298,
+        },
+        enabled = true,
+        gradient = {
+            direction = "topLeftToBottomRight",
+            enabled = true,
+            ["end"] = {
+                alpha = 0.6667,
+                blue = 0.2784,
+                green = 0.702,
+                red = 1,
+            },
+            start = {
+                alpha = 1,
+                blue = 1,
+                green = 1,
+                red = 1,
+            },
+        },
+        width = 2,
+    },
+    gaps = {
+        outer = {
+            bottom = 10,
+            left = 10,
+            right = 10,
+            top = 42,
+        },
+        size = 10,
+    },
+    general = {
+        hotkeysEnabled = true,
+        hyperKeyModifiers = "Control+Option+Shift+Command",
+    },
+    keyboardModes = {},
+    monitorGapOverrides = {
+        {
+            id = "manual-row",
+            monitorName = "Studio \\"Display\\"",
+            outerGapTop = 5,
+        },
+    },
+    niri = {
+        containerPrimarySpanPresets = {
+            0.3333333333333333,
+            0.5,
+        },
+        edgePeekPercent = -1.5,
+    },
+    workspaces = {
+        {
+            displayName = "Desk",
+            id = "A",
+            layoutType = "default",
+            monitorAssignment = {
+                output = {
+                    name = "Odyssey",
+                },
+                type = "specificDisplay",
+            },
+            name = "1",
+        },
+    },
+}
+return settings
+"""
+let settingsFile = try? SettingsFile(settingsText)
+expect(settingsFile?.text == settingsText, "settings.luau: written back exactly as OmniWM wrote it")
+if let f = settingsFile {
+    expect(f.settings.find("niri")?.find("containerPrimarySpanPresets")?.items == [.number(1.0 / 3), .number(0.5)], "settings.luau: number lists read")
+    expect(f.settings.find("monitorGapOverrides")?.items.count == 1, "settings.luau: lists of tables read")
+    expect(f.settings.find("borders", "gradient", "end")?.number("red") == 1, "settings.luau: [\"end\"] keys read")
+
+    f.settings.table("general")["hotkeysEnabled"] = .bool(false)
+    f.settings.table("borders")["gradient"] = nil
+    f.settings.table("focus")["followsMouse"] = .bool(true)
+    let edited = f.text
+    expect(edited.contains("        hotkeysEnabled = false,\n        hyperKeyModifiers"), "settings.luau: a changed key stays in place")
+    expect(!edited.contains("gradient"), "settings.luau: a removed table is gone")
+    expect(edited.contains("    focus = {\n        followsMouse = true,\n    },\n    gaps = {"), "settings.luau: a new table goes in name order")
+    expect((try? SettingsFile(edited))?.text == edited, "settings.luau: an edited file reads back the same")
+}
+expect((try? SettingsFile("return {}")) == nil, "settings.luau: a file without `local settings` is refused")
+expect((try? SettingsFile("local settings = { a = ")) == nil, "settings.luau: a cut-off file is refused")
+expect(LuauTable.writeKey("end") == "[\"end\"]" && LuauTable.writeKey("monitor-1") == "[\"monitor-1\"]" && LuauTable.writeKey("size") == "size",
+       "settings.luau: reserved words and other non-names are quoted keys")
+
+let tricky = "local settings = {\n    --[[ raiseOnMouseFocus = true,\n    --]]\n    --[==[ a ]] b ]==]\n    a = \"Work\\x20Apps \\u{e9}\\65\\z  \\t\",\n}\n"
+if let f = try? SettingsFile(tricky) {
+    expect(f.settings.fields.keys.sorted() == ["a"], "settings.luau: block comments hide what they wrap")
+    expect(f.settings.string("a") == "Work Apps \u{e9}A\t", "settings.luau: \\x, \\u{}, \\ddd and \\z escapes read")
+    expect((try? SettingsFile(f.text))?.settings.string("a") == "Work Apps \u{e9}A\t", "settings.luau: escaped strings read back the same")
+} else { expect(false, "settings.luau: block comments and escapes read") }
+
+// Workspace rules on settings.luau
+let wsConf = NSTemporaryDirectory() + "hyprmac-ws-\(getpid()).conf"
+try? "general {\n    layout = dwindle\n}\nworkspace = 1, layout:scrolling\nworkspace = 3, monitor:secondary, layout:scrolling\n".write(toFile: wsConf, atomically: true, encoding: .utf8)
+let wsConfig = HyprConfig.load(path: wsConf)
+try? FileManager.default.removeItem(atPath: wsConf)
+if let f = try? SettingsFile(settingsText) {
+    OmniSettings.applyWorkspaces(wsConfig, f.settings)
+    let list = f.settings.find("workspaces")!.items.compactMap { item -> LuauTable? in if case .table(let t) = item { return t }; return nil }
+    expect(list.count == 2, "workspaces: a missing workspace from the config is added")
+    expect(list[0].string("displayName") == "Desk" && list[0].find("monitorAssignment")?.string("type") == "specificDisplay"
+           && list[0].string("layoutType") == "niri",
+           "workspaces: a rule without a monitor keeps a display-specific workspace's assignment and label, and sets its layout")
+    let named = try! SettingsFile(settingsText)
+    let webConf = NSTemporaryDirectory() + "hyprmac-ws-web-\(getpid()).conf"
+    try? "workspace = 1, name:Web\n".write(toFile: webConf, atomically: true, encoding: .utf8)
+    OmniSettings.applyWorkspaces(HyprConfig.load(path: webConf), named.settings)
+    try? FileManager.default.removeItem(atPath: webConf)
+    if case .table(let first)? = named.settings.find("workspaces")?.items.first {
+        expect(first.string("displayName") == "Web" && first.find("monitorAssignment")?.string("type") == "specificDisplay",
+               "workspaces: a rule's name: renames a display-specific workspace and keeps its assignment")
+    } else { expect(false, "workspaces: a rule's name: renames a display-specific workspace and keeps its assignment") }
+    expect(list[1].string("name") == "3" && list[1].string("layoutType") == "niri" && list[1].find("monitorAssignment")?.string("type") == "secondary",
+           "workspaces: a new workspace gets the rule's monitor and layout")
+}
 
 print(failures == 0 ? "all passed" : "\(failures) failed")
 exit(failures == 0 ? 0 : 1)
