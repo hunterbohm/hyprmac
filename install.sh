@@ -154,20 +154,15 @@ mkdir -p "$FOCUS_DIR"
 cp "$REPO/bar/focus/init.luau" "$FOCUS_DIR/"
 touch "$FOCUS_DIR/.hyprmac"
 # Notifications: OmniWM's panel can't clear them on macOS 26 (it looks for a macOS 27 helper), so its Clear All
-# and x buttons hide them in the bar instead. That edits OmniWM's own widget, copied fresh each install.
-NOTIFY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/notifications"
-OMNIWMCTL="$(command -v omniwmctl || echo /Applications/OmniWM.app/Contents/MacOS/omniwmctl)"
-if [[ -d "$NOTIFY_DIR" && ! -f "$NOTIFY_DIR/.hyprmac" ]]; then
-  warn "Keeping your own notifications widget in $NOTIFY_DIR, so its Clear All may fail on macOS 26"
-else
-  rm -rf "$NOTIFY_DIR"
-  if "$OMNIWMCTL" shell eject notifications >/dev/null 2>&1 && [[ -f "$NOTIFY_DIR/init.luau" ]] \
-     && /usr/bin/python3 -I "$REPO/bar/notifications-patch.py" "$NOTIFY_DIR/init.luau"; then
-    touch "$NOTIFY_DIR/.hyprmac"
-  else
-    rm -rf "$NOTIFY_DIR"
-    warn "Couldn't patch the bar's notification Clear All; it may fail on macOS 26"
-  fi
+# and x buttons hide them in the bar instead. That edits OmniWM's own widget, copied fresh each install, and
+# HyprMac's agent copies it again whenever OmniWM updates (the script stays in $SHARE_DIR).
+mkdir -p "$SHARE_DIR"
+cp "$REPO/bar/notifications-patch.py" "$SHARE_DIR/notifications-patch.py"
+patched=0; "$BIN_DIR/hyprmac" patch-notifications >/dev/null || patched=$?
+if [[ $patched == 2 ]]; then
+  warn "Keeping your own notifications widget, so its Clear All may fail on macOS 26"
+elif [[ $patched != 0 ]]; then
+  warn "Couldn't patch the bar's notification Clear All; it may fail on macOS 26"
 fi
 # Let macOS know HyprMac opens hyprmac:// links (the tray's clicks).
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true

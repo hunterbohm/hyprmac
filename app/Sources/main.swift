@@ -293,6 +293,8 @@ func printUsage() {
       binds                  list keybinds
       check [file]           check a config for errors
       apply                  write the config's look and feel into OmniWM now
+      patch-notifications    copy OmniWM's notifications panel again and patch its Clear All (the agent
+                             also does this when OmniWM updates)
       status                 show whether the agent runs and has permission
       update [--check]       install the newest signed release now (--check only looks). Signed copies also
                              update themselves when idle; turn that off with auto_update = false in hyprmac { }
@@ -360,6 +362,13 @@ func cli(_ args: [String]) -> Int32 {
         print(OmniSettings.apply(c) ?? "OmniWM settings already match")
         OmniSettings.ensureOmniWMPickedUp()
         return 0
+    case "patch-notifications":
+        switch Notifications.patchWidget(force: true) {
+        case .patched(let version): print("patched the notifications panel of OmniWM \(version)"); return 0
+        case .current: return 0
+        case .usersOwn: print("keeping your own notifications widget in \(Paths.notificationsWidget)"); return 2
+        case .failed(_, let why): print("couldn't patch the notifications panel: \(why)"); return 1
+        }
     case "status":
         let p = runningPid()
         print(p.map { "agent: running (pid \($0))" } ?? "agent: not running")
