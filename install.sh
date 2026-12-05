@@ -20,7 +20,7 @@ LABEL="com.hunterbohm.hyprmac"
 OMNI_LABEL="com.hunterbohm.hyprmac.omniwm"
 DEVICES_LABEL="com.hunterbohm.hyprmac.devices"
 SHARE_DIR="$HOME/.local/share/hyprmac"
-OMNI_SETTINGS="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/settings.toml"
+OMNI_SETTINGS="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/settings.luau"
 START=1 WAIT=1
 for arg in "$@"; do
   case "$arg" in
@@ -135,7 +135,8 @@ if [[ -d "$WIDGET_DIR" && ! -f "$WIDGET_DIR/.hyprmac" ]]; then
   warn "Keeping your own battery-details widget in $WIDGET_DIR (HyprMac's adds your iPhone and AirPods)"
 else
   mkdir -p "$WIDGET_DIR"
-  cp "$REPO/bar/battery-details/init.luau" "$REPO/bar/battery-details/settings.toml" "$WIDGET_DIR/"
+  rm -f "$WIDGET_DIR/settings.toml"  # OmniWM 0.9 reads settings.luau
+  cp "$REPO/bar/battery-details/init.luau" "$REPO/bar/battery-details/settings.luau" "$WIDGET_DIR/"
   touch "$WIDGET_DIR/.hyprmac"
 fi
 # Tray: your menu bar apps inside OmniWM's bar (HyprMac supplies the list and the clicks).
@@ -166,13 +167,17 @@ elif [[ $patched != 0 ]]; then
 fi
 # Let macOS know HyprMac opens hyprmac:// links (the tray's clicks).
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true
-# Bar layout: the tray next to the volume and Wi-Fi.
-SHELL_TOML="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/shell.toml"
-if [[ ! -f "$SHELL_TOML" ]] || grep -q '^# HyprMac bar layout' "$SHELL_TOML"; then
-  cp "$REPO/bar/shell.toml" "$SHELL_TOML"
+# Bar layout: the tray next to the volume and Wi-Fi. OmniWM 0.9 reads shell.luau; it converted HyprMac's old
+# shell.toml once and stopped reading it, so that one is replaced too.
+SHELL_LUAU="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/shell.luau"
+OLD_SHELL_TOML="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/shell.toml"
+if [[ ! -f "$SHELL_LUAU" ]] || grep -q '^-- HyprMac bar layout' "$SHELL_LUAU" \
+   || { [[ -f "$OLD_SHELL_TOML" ]] && grep -q '^# HyprMac bar layout' "$OLD_SHELL_TOML"; }; then
+  cp "$REPO/bar/shell.luau" "$SHELL_LUAU"
 else
-  warn "Keeping your own $SHELL_TOML (HyprMac's layout is in bar/shell.toml)"
+  warn "Keeping your own $SHELL_LUAU (HyprMac's layout is in bar/shell.luau)"
 fi
+[[ -f "$OLD_SHELL_TOML" ]] && grep -q '^# HyprMac bar layout' "$OLD_SHELL_TOML" && rm -f "$OLD_SHELL_TOML"
 "$BREW" list --formula libimobiledevice >/dev/null 2>&1 || "$BREW" install libimobiledevice >/dev/null
 mkdir -p "$SHARE_DIR"
 cp "$REPO/bar/device-batteries.py" "$SHARE_DIR/device-batteries.py"

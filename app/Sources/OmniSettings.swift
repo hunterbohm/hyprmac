@@ -1,17 +1,17 @@
 import AppKit
 import CryptoKit
 
-// Writes hyprland.conf's look-and-feel settings into OmniWM's settings.toml, which OmniWM reloads live.
-// The file is OmniWM's canonical TOML: `[table]` / `[[array]]` headers followed by `key = value` lines.
-// Edits are line-based and only touch the keys HyprMac owns; everything else is left as OmniWM wrote it.
+// Writes hyprland.conf's look-and-feel settings into OmniWM's settings.luau, which OmniWM reloads live.
+// OmniWM 0.9 replaced settings.toml with settings.luau (it converted the old file once and stopped reading it).
+// HyprMac reads the settings table, changes only the keys it owns, and writes it back the way OmniWM does.
 
 struct RGBA: Equatable {
     var r: Double, g: Double, b: Double, a: Double
 
-    var tomlLines: [String] {
-        ["alpha = \(fmt(a))", "blue = \(fmt(b))", "green = \(fmt(g))", "red = \(fmt(r))"]
+    var luau: LuauValue {
+        .table(LuauTable(fields: ["alpha": .number(fmt(a)), "blue": .number(fmt(b)), "green": .number(fmt(g)), "red": .number(fmt(r))]))
     }
-    private func fmt(_ v: Double) -> String { String(format: "%.4f", min(max(v, 0), 1)) }
+    private func fmt(_ v: Double) -> Double { (min(max(v, 0), 1) * 10000).rounded() / 10000 }
 }
 
 struct BorderSpec {
@@ -71,121 +71,217 @@ enum ColorParser {
     }
 }
 
-final class TomlLines {
-    var lines: [String]
+/// A Luau value as OmniWM 0.9 writes it in settings.luau: strings, numbers, booleans and tables.
+indirect enum LuauValue: Equatable {
+    case string(String), number(Double), bool(Bool), table(LuauTable)
+}
 
-    init(_ text: String) { lines = text.components(separatedBy: "\n") }
-    var text: String { lines.joined(separator: "\n") }
+/// A Luau table: named fields and/or list items. Reads the subset of Luau that OmniWM writes (`name = value`,
+/// `["name"] = value`, list items, `--` comments) and writes it back the way OmniWM does: four-space indent, one
+/// field per line, fields sorted by name. Comments inside the table are not kept (OmniWM drops them too when it saves).
+final class LuauTable: Equatable {
+    var fields: [String: LuauValue] = [:]
+    var items: [LuauValue] = []
 
-    static func isHeader(_ l: String) -> Bool {
-        let t = l.trimmingCharacters(in: .whitespaces)
-        return t.hasPrefix("[") && (t.hasSuffix("]") || t.contains("] #"))
+    init(fields: [String: LuauValue] = [:], items: [LuauValue] = []) { self.fields = fields; self.items = items }
+    static func == (a: LuauTable, b: LuauTable) -> Bool { a.fields == b.fields && a.items == b.items }
+
+    subscript(_ key: String) -> LuauValue? {
+        get { fields[key] }
+        set { fields[key] = newValue }
     }
 
-    static func headerName(_ l: String) -> String? {
-        let t = l.trimmingCharacters(in: .whitespaces)
-        guard isHeader(t) else { return nil }
-        var s = t
-        if let hash = s.range(of: " #") { s = String(s[..<hash.lowerBound]) }
-        s = s.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
-        return s
+    /// The table at `path`, made (and stored) when missing.
+    func table(_ path: String...) -> LuauTable {
+        var t = self
+        for key in path {
+            if case .table(let next)? = t.fields[key] { t = next; continue }
+            let next = LuauTable()
+            t.fields[key] = .table(next)
+            t = next
+        }
+        return t
     }
 
-    /// Range of lines belonging to a single `[name]` table (header excluded), or nil.
-    func tableRange(_ name: String) -> (header: Int, end: Int)? {
-        guard let h = lines.firstIndex(where: { TomlLines.headerName($0) == name && !$0.trimmingCharacters(in: .whitespaces).hasPrefix("[[") }) else { return nil }
-        var e = h + 1
-        while e < lines.count && !TomlLines.isHeader(lines[e]) { e += 1 }
-        return (h, e)
+    /// The table at `path`, or nil.
+    func find(_ path: String...) -> LuauTable? {
+        var t = self
+        for key in path {
+            guard case .table(let next)? = t.fields[key] else { return nil }
+            t = next
+        }
+        return t
     }
 
-    func get(_ table: String, _ key: String) -> String? {
-        guard let r = tableRange(table) else { return nil }
-        for i in (r.header + 1)..<r.end {
-            let parts = lines[i].split(separator: "=", maxSplits: 1)
-            if parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == key {
-                return parts[1].trimmingCharacters(in: .whitespaces)
+    func string(_ key: String) -> String? { if case .string(let s)? = fields[key] { return s }; return nil }
+    func number(_ key: String) -> Double? { if case .number(let n)? = fields[key] { return n }; return nil }
+
+    func copy() -> LuauTable {
+        func deep(_ v: LuauValue) -> LuauValue { if case .table(let t) = v { return .table(t.copy()) }; return v }
+        return LuauTable(fields: fields.mapValues(deep), items: items.map(deep))
+    }
+
+    // MARK: Writing
+
+    static let reserved: Set<String> = ["and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if",
+                                        "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"]
+
+    func write(indent: Int = 0) -> String {
+        if fields.isEmpty && items.isEmpty { return "{}" }
+        let pad = String(repeating: "    ", count: indent + 1)
+        var out = "{\n"
+        for item in items { out += pad + LuauTable.write(item, indent: indent + 1) + ",\n" }
+        for key in fields.keys.sorted(by: { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }) {
+            out += pad + LuauTable.writeKey(key) + " = " + LuauTable.write(fields[key]!, indent: indent + 1) + ",\n"
+        }
+        return out + String(repeating: "    ", count: indent) + "}"
+    }
+
+    static func write(_ v: LuauValue, indent: Int) -> String {
+        switch v {
+        case .table(let t): return t.write(indent: indent)
+        case .bool(let b): return b ? "true" : "false"
+        case .number(let n): return n == n.rounded() && abs(n) < 1e15 ? String(Int64(n)) : "\(n)"
+        case .string(let s): return quote(s)
+        }
+    }
+
+    static func writeKey(_ key: String) -> String {
+        let ident = key.first.map { $0 == "_" || $0.isLetter } == true && key.allSatisfy { $0 == "_" || ($0.isASCII && ($0.isLetter || $0.isNumber)) }
+        return ident && !reserved.contains(key) ? key : "[\(quote(key))]"
+    }
+
+    static func quote(_ s: String) -> String {
+        var out = "\""
+        for c in s.unicodeScalars {
+            switch c {
+            case "\\": out += "\\\\"
+            case "\"": out += "\\\""
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default: out.unicodeScalars.append(c)
             }
         }
-        return nil
+        return out + "\""
     }
 
-    /// Set `key = value` inside `[table]`; creates the table (after `after`, or at the end) when missing.
-    func set(_ table: String, _ key: String, _ value: String, createAfter after: String? = nil) {
-        if tableRange(table) == nil { createTable(table, after: after) }
-        guard let r = tableRange(table) else { return }
-        for i in (r.header + 1)..<r.end {
-            let parts = lines[i].split(separator: "=", maxSplits: 1)
-            if parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == key {
-                lines[i] = "\(key) = \(value)"
-                return
-            }
+    // MARK: Reading
+
+    struct ParseError: Error, CustomStringConvertible { let description: String }
+
+    /// Reads a table literal starting at `text[i]` (which must be `{`), leaving `i` just past its `}`.
+    static func read(_ text: [UInt8], _ i: inout Int) throws -> LuauTable {
+        func fail(_ what: String) -> ParseError {
+            let line = text[0..<min(i, text.count)].filter { $0 == 10 }.count + 1
+            return ParseError(description: "line \(line): \(what)")
         }
-        // Insert keeping the table's keys contiguous: after the last key line of the table.
-        var insertAt = r.header + 1
-        for i in (r.header + 1)..<r.end where lines[i].contains("=") { insertAt = i + 1 }
-        lines.insert("\(key) = \(value)", at: insertAt)
-    }
-
-    func createTable(_ table: String, after: String?) {
-        var insertAt = lines.count
-        if let a = after, let r = tableRange(a) {
-            insertAt = r.end
-            // Also skip the after-table's own subtables (e.g. [borders.color] when creating after [borders]).
-            while insertAt < lines.count, let n = TomlLines.headerName(lines[insertAt]), n.hasPrefix(a + ".") {
-                var e = insertAt + 1
-                while e < lines.count && !TomlLines.isHeader(lines[e]) { e += 1 }
-                insertAt = e
-            }
-        }
-        lines.insert("[\(table)]", at: insertAt)
-    }
-
-    func removeTable(_ table: String) {
-        guard let r = tableRange(table) else { return }
-        lines.removeSubrange(r.header..<r.end)
-    }
-
-    /// Replace a table's key lines entirely.
-    func replaceTable(_ table: String, with body: [String], createAfter after: String?) {
-        if tableRange(table) == nil { createTable(table, after: after) }
-        guard let r = tableRange(table) else { return }
-        lines.replaceSubrange((r.header + 1)..<r.end, with: body)
-    }
-
-    /// The `[[name]]` blocks, each with its trailing `[name.*]` subtables.
-    func arrayBlocks(_ name: String) -> [(start: Int, end: Int)] {
-        var blocks: [(Int, Int)] = []
-        var i = 0
-        while i < lines.count {
-            if lines[i].trimmingCharacters(in: .whitespaces) == "[[\(name)]]" {
-                var e = i + 1
-                while e < lines.count {
-                    if let n = TomlLines.headerName(lines[e]) {
-                        let isSub = n.hasPrefix(name + ".") && !lines[e].trimmingCharacters(in: .whitespaces).hasPrefix("[[")
-                        if !isSub { break }
-                    }
-                    e += 1
+        func skip() {
+            while i < text.count {
+                if text[i] == 32 || text[i] == 9 || text[i] == 10 || text[i] == 13 { i += 1; continue }
+                if text[i] == 45, i + 1 < text.count, text[i + 1] == 45 {  // -- comment to the end of the line
+                    while i < text.count && text[i] != 10 { i += 1 }
+                    continue
                 }
-                blocks.append((i, e))
-                i = e
-            } else { i += 1 }
-        }
-        return blocks
-    }
-
-    func workspaceBlocks() -> [(start: Int, end: Int)] { arrayBlocks("workspaces") }
-
-    /// The unquoted value of `key = value` among `lines`.
-    static func value(_ lines: ArraySlice<String>, _ key: String) -> String? {
-        for l in lines {
-            let parts = l.split(separator: "=", maxSplits: 1)
-            if parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == key {
-                return parts[1].trimmingCharacters(in: CharacterSet(charactersIn: " \""))
+                break
             }
         }
-        return nil
+        func isIdent(_ c: UInt8, first: Bool) -> Bool {
+            (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (!first && c >= 48 && c <= 57)
+        }
+        func readString() throws -> String {
+            let q = text[i]; i += 1
+            var bytes: [UInt8] = []
+            while i < text.count && text[i] != q {
+                if text[i] == 92, i + 1 < text.count {
+                    i += 1
+                    switch text[i] {
+                    case 110: bytes.append(10)
+                    case 114: bytes.append(13)
+                    case 116: bytes.append(9)
+                    default: bytes.append(text[i])
+                    }
+                } else { bytes.append(text[i]) }
+                i += 1
+            }
+            guard i < text.count else { throw fail("unterminated string") }
+            i += 1
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        func readValue() throws -> LuauValue {
+            skip()
+            guard i < text.count else { throw fail("value expected") }
+            let c = text[i]
+            if c == 123 { return .table(try read(text, &i)) }
+            if c == 34 || c == 39 { return .string(try readString()) }
+            var j = i
+            while j < text.count, !(text[j] == 44 || text[j] == 125 || text[j] == 59 || text[j] == 32 || text[j] == 10 || text[j] == 13 || text[j] == 9) { j += 1 }
+            let word = String(decoding: text[i..<j], as: UTF8.self)
+            i = j
+            if word == "true" { return .bool(true) }
+            if word == "false" { return .bool(false) }
+            if let n = Double(word) { return .number(n) }
+            throw fail("can't read \"\(word)\"")
+        }
+        guard i < text.count, text[i] == 123 else { throw fail("{ expected") }
+        i += 1
+        let table = LuauTable()
+        while true {
+            skip()
+            guard i < text.count else { throw fail("} expected") }
+            if text[i] == 125 { i += 1; return table }
+            var key: String?
+            if text[i] == 91 {  // ["key"] = value
+                i += 1; skip()
+                guard i < text.count, text[i] == 34 || text[i] == 39 else { throw fail("quoted key expected") }
+                key = try readString(); skip()
+                guard i < text.count, text[i] == 93 else { throw fail("] expected") }
+                i += 1
+            } else if isIdent(text[i], first: true) {
+                var j = i
+                while j < text.count && isIdent(text[j], first: false) { j += 1 }
+                var k = j
+                while k < text.count && (text[k] == 32 || text[k] == 9) { k += 1 }
+                if k < text.count, text[k] == 61, !(k + 1 < text.count && text[k + 1] == 61) {
+                    key = String(decoding: text[i..<j], as: UTF8.self)
+                    i = j
+                }
+            }
+            if let key {
+                skip()
+                guard i < text.count, text[i] == 61 else { throw fail("= expected") }
+                i += 1
+                table.fields[key] = try readValue()
+            } else {
+                table.items.append(try readValue())
+            }
+            skip()
+            if i < text.count, text[i] == 44 || text[i] == 59 { i += 1 }
+        }
     }
+}
+
+/// OmniWM's settings.luau: `--!strict`, `local settings: OmniWMSettings = { ... }`, `return settings`. The text
+/// around the table is kept as it is.
+struct SettingsFile {
+    var head: String
+    var settings: LuauTable
+    var tail: String
+
+    init(_ text: String) throws {
+        let bytes = Array(text.utf8)
+        guard let assign = text.range(of: "local settings"),
+              let brace = text[assign.upperBound...].firstIndex(of: "{") else {
+            throw LuauTable.ParseError(description: "no `local settings = {` in the file")
+        }
+        var i = text.utf8.distance(from: text.utf8.startIndex, to: brace.samePosition(in: text.utf8)!)
+        let start = i
+        settings = try LuauTable.read(bytes, &i)
+        head = String(decoding: bytes[0..<start], as: UTF8.self)
+        tail = String(decoding: bytes[i...], as: UTF8.self)
+    }
+
+    var text: String { head + settings.write() + tail }
 }
 
 enum OmniSettings {
@@ -245,15 +341,21 @@ enum OmniSettings {
     static func apply(_ config: HyprConfig) -> String? {
         let path = Paths.omniSettings
         guard let original = try? String(contentsOfFile: path, encoding: .utf8) else {
-            Log.write("OmniWM settings not found at \(path); start OmniWM once first")
+            Log.write("OmniWM settings not found at \(path); start OmniWM 0.9 or later once first")
             return nil
         }
-        let t = TomlLines(original)
-        func num(_ v: Double) -> String { v == v.rounded() ? String(format: "%.1f", v) : String(v) }
+        let file: SettingsFile
+        do { file = try SettingsFile(original) } catch {
+            Log.write("could not read OmniWM settings \(path): \(error)")
+            return nil
+        }
+        let before = file.settings.copy()
+        let s = file.settings
 
         // HyprMac owns the keyboard; OmniWM's own shortcuts would double-fire.
-        t.set("general", "hotkeysEnabled", "false")
-        t.set("general", "ipcEnabled", "true")
+        let general = s.table("general")
+        general["hotkeysEnabled"] = .bool(false)
+        general["ipcEnabled"] = .bool(true)
 
         // Gaps: the config's, none on the laptop screen alone when `hyprmac:laptop_gaps = false`,
         // or the recording stage while record mode is on (which also hides the border).
@@ -265,84 +367,73 @@ enum OmniSettings {
         }
         let stage = Modes.recordGaps()
         if let gin = stage == nil ? gapsIn : 0 {
-            t.set("gaps", "size", num(min(64, max(0, gin * 2))))
+            s.table("gaps")["size"] = .number(min(64, max(0, gin * 2)))
         }
+        let outer = s.table("gaps", "outer")
         if let stage {
             // Already in OmniWM's terms (top gap measured from the screen's top edge).
-            t.set("gaps.outer", "top", num(stage.top))
-            t.set("gaps.outer", "right", num(stage.right))
-            t.set("gaps.outer", "bottom", num(stage.bottom))
-            t.set("gaps.outer", "left", num(stage.left))
+            outer["top"] = .number(stage.top)
+            outer["right"] = .number(stage.right)
+            outer["bottom"] = .number(stage.bottom)
+            outer["left"] = .number(stage.left)
         } else if let g = gapsOut {
-            t.set("gaps.outer", "left", num(g.left))
-            t.set("gaps.outer", "right", num(g.right))
-            t.set("gaps.outer", "bottom", num(g.bottom))
+            outer["left"] = .number(g.left)
+            outer["right"] = .number(g.right)
+            outer["bottom"] = .number(g.bottom)
             // OmniWM measures the top gap from the screen edge and subtracts the menu bar first.
-            t.set("gaps.outer", "top", num(g.top + menuBarHeight()))
+            outer["top"] = .number(g.top + menuBarHeight())
         }
-        applyScreenGaps(stage == nil ? gapsOut?.top : nil, reserved: stage == nil ? Modes.reserved() : [:], t, num)
+        applyScreenGaps(stage == nil ? gapsOut?.top : nil, reserved: stage == nil ? Modes.reserved() : [:], s)
         // A lone window keeps the gaps, as in Hyprland (OmniWM's "fill" would stretch it over them, and off
         // the recording stage). A size bigger than any screen means "fill the gapped area".
-        t.set("dwindle", "singleWindowFit", "\"100000x100000\"")
-        t.set("niri", "singleWindowFit", "\"100000x100000\"")
+        s.table("dwindle")["singleWindowFit"] = .string("100000x100000")
+        s.table("niri")["singleWindowFit"] = .string("100000x100000")
+        let borders = s.table("borders")
         if stage != nil {
-            t.set("borders", "enabled", "false")
+            borders["enabled"] = .bool(false)
         } else if let bs = config.double("general:border_size") {
-            t.set("borders", "enabled", bs > 0 ? "true" : "false")
-            if bs > 0 { t.set("borders", "width", num(min(12, max(1, bs)))) }
+            borders["enabled"] = .bool(bs > 0)
+            if bs > 0 { borders["width"] = .number(min(12, max(1, bs))) }
         }
         if let colorText = config.setting("general:col.active_border"), let spec = ColorParser.parse(colorText) {
-            t.replaceTable("borders.color", with: spec.colors[0].tomlLines, createAfter: "borders")
-            t.removeTable("borders.darkColor")
+            borders["color"] = spec.colors[0].luau
+            borders["darkColor"] = nil
             if spec.colors.count >= 2 {
                 let a = (spec.angle ?? 45).truncatingRemainder(dividingBy: 360)
                 let norm = a < 0 ? a + 360 : a
                 let dir = (norm < 90 || (norm >= 180 && norm < 270)) ? "topLeftToBottomRight" : "topRightToBottomLeft"
-                t.replaceTable("borders.gradient", with: ["direction = \"\(dir)\"", "enabled = true"], createAfter: "borders.color")
-                t.replaceTable("borders.gradient.end", with: spec.colors[spec.colors.count - 1].tomlLines, createAfter: "borders.gradient")
-                t.replaceTable("borders.gradient.start", with: spec.colors[0].tomlLines, createAfter: "borders.gradient")
+                borders["gradient"] = .table(LuauTable(fields: [
+                    "direction": .string(dir), "enabled": .bool(true),
+                    "start": spec.colors[0].luau, "end": spec.colors[spec.colors.count - 1].luau,
+                ]))
             } else {
-                t.removeTable("borders.gradient.start")
-                t.removeTable("borders.gradient.end")
-                t.removeTable("borders.gradient.dark.start")
-                t.removeTable("borders.gradient.dark.end")
-                t.removeTable("borders.gradient.dark")
-                t.removeTable("borders.gradient")
+                borders["gradient"] = nil
             }
         }
         if let layout = config.setting("general:layout")?.lowercased() {
-            t.set("general", "defaultLayoutType", (layout == "scrolling" || layout == "niri" || layout == "scroller") ? "\"niri\"" : "\"dwindle\"")
+            general["defaultLayoutType"] = .string((layout == "scrolling" || layout == "niri" || layout == "scroller") ? "niri" : "dwindle")
         }
-        if let anim = config.bool("animations:enabled") {
-            t.set("general", "animationsEnabled", anim ? "true" : "false")
-        }
-        if let speed = config.double("animations:speed") {
-            t.set("general", "animationSpeed", num(min(4, max(0.25, speed))))
-        }
+        if let anim = config.bool("animations:enabled") { general["animationsEnabled"] = .bool(anim) }
+        if let speed = config.double("animations:speed") { general["animationSpeed"] = .number(min(4, max(0.25, speed))) }
         if let fm = config.setting("input:follow_mouse") {
-            t.set("focus", "followsMouse", (fm == "0" || fm.lowercased() == "false") ? "false" : "true")
+            s.table("focus")["followsMouse"] = .bool(!(fm == "0" || fm.lowercased() == "false"))
         }
-        if let m = config.double("dwindle:split_width_multiplier") { t.set("dwindle", "splitWidthMultiplier", num(m)) }
-        if let s = config.bool("dwindle:smart_split") { t.set("dwindle", "smartSplit", s ? "true" : "false") }
-        if let r = config.double("dwindle:default_split_ratio") { t.set("dwindle", "defaultSplitRatio", num(min(1.9, max(0.1, r)))) }
+        let dwindle = s.table("dwindle")
+        if let m = config.double("dwindle:split_width_multiplier") { dwindle["splitWidthMultiplier"] = .number(m) }
+        if let v = config.bool("dwindle:smart_split") { dwindle["smartSplit"] = .bool(v) }
+        if let r = config.double("dwindle:default_split_ratio") { dwindle["defaultSplitRatio"] = .number(min(1.9, max(0.1, r))) }
+        // `bindm` (drag with a modifier) has no OmniWM setting since 0.9, which dropped mouseMoveModifierKey and
+        // mouseResizeModifierKey; its strict schema refuses keys it doesn't know.
 
-        // bindm = MODS, mouse:272, movewindow / mouse:273, resizewindow -> OmniWM drag modifiers.
-        for b in config.binds where b.submap.isEmpty {
-            guard case .mouse(let button) = b.key, let name = modifierName(b.mods.resolve(superIs: Settings.superIs)) else { continue }
-            if button == 272 { t.set("gestures", "mouseMoveModifierKey", "\"\(name)\"") }
-            if button == 273 { t.set("gestures", "mouseResizeModifierKey", "\"\(name)\"") }
-        }
+        applyWorkspaces(config, s)
 
-        applyWorkspaces(config, t)
-
-        let updated = t.text
-        guard updated != original else { return nil }
+        guard s != before else { return nil }
         let backup = path + ".hyprmac-backup"
         if !FileManager.default.fileExists(atPath: backup) {
             try? original.write(toFile: backup, atomically: true, encoding: .utf8)
         }
         do {
-            try updated.write(toFile: path, atomically: true, encoding: .utf8)
+            try file.text.write(toFile: path, atomically: true, encoding: .utf8)
             Log.write("updated OmniWM settings")
             return "OmniWM settings updated"
         } catch {
@@ -355,34 +446,32 @@ enum OmniSettings {
     /// auto-hides has none there (OmniWM's bar reserves its own room instead), while the MacBook's notch strip
     /// always counts, so the global top gap, sized for the main screen, would leave extra space below the bar
     /// on the other screen. Each screen whose menu bar differs from the main screen's gets its own top gap in
-    /// `[[monitorGapOverrides]]`, and a screen with room reserved at an edge (`reserve`) gets that edge's gap
+    /// `monitorGapOverrides`, and a screen with room reserved at an edge (`reserve`) gets that edge's gap
     /// widened there; HyprMac's rows carry an id made from the display, so it can replace them.
     private static func applyScreenGaps(_ top: Double?, reserved: [String: (top: Double, right: Double, bottom: Double, left: Double)],
-                                        _ t: TomlLines, _ num: (Double) -> String) {
-        for block in t.arrayBlocks("monitorGapOverrides").reversed() {
-            let row = t.lines[block.start..<block.end]
-            if let uuid = TomlLines.value(row, "monitorDisplayUUID"), TomlLines.value(row, "id") == gapRowId(uuid) {
-                t.lines.removeSubrange(block.start..<block.end)
-            }
+                                        _ s: LuauTable) {
+        let rows = s.table("monitorGapOverrides")
+        rows.items.removeAll { item in
+            guard case .table(let row) = item, let uuid = row.string("monitorDisplayUUID") else { return false }
+            return row.string("id") == gapRowId(uuid)
         }
         guard let main = NSScreen.screens.first else { return }
-        func global(_ side: String) -> Double { t.get("gaps.outer", side).flatMap(Double.init) ?? 0 }
-        for s in NSScreen.screens {
-            guard let uuid = Screens.uuid(s) else { continue }
-            let inset = Screens.menuBarInset(s)
-            let ownTop = top.flatMap { s != main && inset != Screens.menuBarInset(main) ? $0 + Double(inset) : nil }
+        func global(_ side: String) -> Double { s.find("gaps", "outer")?.number(side) ?? 0 }
+        for screen in NSScreen.screens {
+            guard let uuid = Screens.uuid(screen) else { continue }
+            let inset = Screens.menuBarInset(screen)
+            let ownTop = top.flatMap { screen != main && inset != Screens.menuBarInset(main) ? $0 + Double(inset) : nil }
             let r = reserved[uuid.uppercased()] ?? (0, 0, 0, 0)
-            var fields: [String] = []
-            if ownTop != nil || r.top > 0 { fields.append("outerGapTop = \(num((ownTop ?? global("top")) + r.top))") }
-            if r.right > 0 { fields.append("outerGapRight = \(num(global("right") + r.right))") }
-            if r.bottom > 0 { fields.append("outerGapBottom = \(num(global("bottom") + r.bottom))") }
-            if r.left > 0 { fields.append("outerGapLeft = \(num(global("left") + r.left))") }
+            var fields: [String: LuauValue] = [:]
+            if ownTop != nil || r.top > 0 { fields["outerGapTop"] = .number((ownTop ?? global("top")) + r.top) }
+            if r.right > 0 { fields["outerGapRight"] = .number(global("right") + r.right) }
+            if r.bottom > 0 { fields["outerGapBottom"] = .number(global("bottom") + r.bottom) }
+            if r.left > 0 { fields["outerGapLeft"] = .number(global("left") + r.left) }
             guard !fields.isEmpty else { continue }
-            // TOML can't have `monitorGapOverrides = []` and `[[monitorGapOverrides]]` tables together.
-            t.lines.removeAll { $0.trimmingCharacters(in: .whitespaces).hasPrefix("monitorGapOverrides =") }
-            if t.lines.last == "" { t.lines.removeLast() }
-            t.lines += ["", "[[monitorGapOverrides]]", "id = \"\(gapRowId(uuid))\"", "monitorDisplayUUID = \"\(uuid)\"",
-                        "monitorName = \"\(s.localizedName)\""] + fields.sorted() + [""]
+            fields["id"] = .string(gapRowId(uuid))
+            fields["monitorDisplayUUID"] = .string(uuid)
+            fields["monitorName"] = .string(screen.localizedName)
+            rows.items.append(.table(LuauTable(fields: fields)))
         }
     }
 
@@ -401,77 +490,40 @@ enum OmniSettings {
     /// Workspace rules: make sure each listed workspace exists with its monitor and layout. Workspaces the
     /// config does not mention keep whatever OmniWM has, except that the per-workspace layout is reset to
     /// follow `general:layout` so one setting controls them all.
-    private static func applyWorkspaces(_ config: HyprConfig, _ t: TomlLines) {
+    static func applyWorkspaces(_ config: HyprConfig, _ s: LuauTable) {
         let hasLayout = config.setting("general:layout") != nil
         var rules: [Int: WorkspaceRule] = [:]
         for r in config.workspaces { rules[r.number] = r }
+        func layoutName(_ l: String) -> String { (l == "scrolling" || l == "niri") ? "niri" : "dwindle" }
 
-        var existing: [Int: (start: Int, end: Int)] = [:]
-        for block in t.workspaceBlocks() {
-            for i in block.start..<block.end {
-                let parts = t.lines[i].split(separator: "=", maxSplits: 1)
-                if parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == "name",
-                   let n = Int(parts[1].trimmingCharacters(in: CharacterSet(charactersIn: " \""))) {
-                    existing[n] = block
-                }
-            }
-        }
-
-        // Rewrite matching blocks bottom-up so earlier indices stay valid.
-        for (n, block) in existing.sorted(by: { $0.value.start > $1.value.start }) {
+        let list = s.table("workspaces")
+        var seen = Set<Int>()
+        for item in list.items {
+            guard case .table(let ws) = item, let n = ws.string("name").flatMap(Int.init) else { continue }
+            seen.insert(n)
             let rule = rules[n]
             guard rule != nil || hasLayout else { continue }
-            var id = UUID().uuidString
-            var monitorType = "main"
-            var displayName: String?
-            var current = "main"
-            for i in block.start..<block.end {
-                let parts = t.lines[i].split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                guard parts.count == 2 else { continue }
-                if parts[0] == "id" { id = parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
-                if parts[0] == "type" { current = parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
-                if parts[0] == "displayName" { displayName = parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+            ws["layoutType"] = .string(rule?.layout.map(layoutName) ?? "default")
+            guard let rule else { continue }
+            ws["displayName"] = rule.name.flatMap { $0.isEmpty ? nil : .string($0) }
+            // A display-specific assignment stays as OmniWM stored it unless the rule names main/secondary/tertiary.
+            if let m = rule.monitor?.lowercased(), ["main", "secondary", "tertiary"].contains(m) {
+                ws["monitorAssignment"] = .table(LuauTable(fields: ["type": .string(m)]))
+            } else if ws["monitorAssignment"] == nil {
+                ws["monitorAssignment"] = .table(LuauTable(fields: ["type": .string("main")]))
             }
-            monitorType = current
-            var layoutType = "default"
-            var keepSpecific = false
-            if let r = rule {
-                if let m = r.monitor?.lowercased(), ["main", "secondary", "tertiary"].contains(m) { monitorType = m }
-                else if r.monitor == nil && current == "specificDisplay" { keepSpecific = true }
-                if let l = r.layout { layoutType = (l == "scrolling" || l == "niri") ? "niri" : "dwindle" }
-                displayName = r.name
-            } else if current == "specificDisplay" {
-                keepSpecific = true
-            }
-            if keepSpecific {
-                // Leave a display-specific assignment exactly as OmniWM stored it; only the layout changes.
-                for i in block.start..<block.end where t.lines[i].hasPrefix("layoutType") {
-                    t.lines[i] = "layoutType = \"\(layoutType)\""
-                }
-                continue
-            }
-            var body = ["[[workspaces]]"]
-            if let d = displayName, !d.isEmpty { body.append("displayName = \"\(d)\"") }
-            body += ["id = \"\(id)\"", "layoutType = \"\(layoutType)\"", "name = \"\(n)\"",
-                     "[workspaces.monitorAssignment]", "type = \"\(monitorType)\""]
-            t.lines.replaceSubrange(block.start..<block.end, with: body)
         }
 
         // Create workspaces the config names that OmniWM does not have yet.
-        let missing = rules.keys.filter { existing[$0] == nil }.sorted()
-        guard !missing.isEmpty else { return }
-        let blocks = t.workspaceBlocks()
-        let insertAt = blocks.last?.end ?? t.lines.count
-        var added: [String] = []
-        for n in missing {
+        for n in rules.keys.filter({ !seen.contains($0) }).sorted() {
             let r = rules[n]!
             let monitor = r.monitor.map { $0.lowercased() }.flatMap { ["main", "secondary", "tertiary"].contains($0) ? $0 : nil } ?? "main"
-            let layout = r.layout.map { ($0 == "scrolling" || $0 == "niri") ? "niri" : "dwindle" } ?? "default"
-            added.append("[[workspaces]]")
-            if let d = r.name, !d.isEmpty { added.append("displayName = \"\(d)\"") }
-            added += ["id = \"\(UUID().uuidString)\"", "layoutType = \"\(layout)\"", "name = \"\(n)\"",
-                      "[workspaces.monitorAssignment]", "type = \"\(monitor)\""]
+            var fields: [String: LuauValue] = [
+                "id": .string(UUID().uuidString), "layoutType": .string(r.layout.map(layoutName) ?? "default"), "name": .string("\(n)"),
+                "monitorAssignment": .table(LuauTable(fields: ["type": .string(monitor)])),
+            ]
+            if let d = r.name, !d.isEmpty { fields["displayName"] = .string(d) }
+            list.items.append(.table(LuauTable(fields: fields)))
         }
-        t.lines.insert(contentsOf: added, at: insertAt)
     }
 }
