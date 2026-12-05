@@ -193,6 +193,7 @@ local settings: OmniWMSettings = {
     },
     workspaces = {
         {
+            displayName = "Desk",
             id = "A",
             layoutType = "default",
             monitorAssignment = {
@@ -228,17 +229,25 @@ expect((try? SettingsFile("local settings = { a = ")) == nil, "settings.luau: a 
 expect(LuauTable.writeKey("end") == "[\"end\"]" && LuauTable.writeKey("monitor-1") == "[\"monitor-1\"]" && LuauTable.writeKey("size") == "size",
        "settings.luau: reserved words and other non-names are quoted keys")
 
+let tricky = "local settings = {\n    --[[ raiseOnMouseFocus = true,\n    --]]\n    --[==[ a ]] b ]==]\n    a = \"Work\\x20Apps \\u{e9}\\65\\z  \\t\",\n}\n"
+if let f = try? SettingsFile(tricky) {
+    expect(f.settings.fields.keys.sorted() == ["a"], "settings.luau: block comments hide what they wrap")
+    expect(f.settings.string("a") == "Work Apps \u{e9}A\t", "settings.luau: \\x, \\u{}, \\ddd and \\z escapes read")
+    expect((try? SettingsFile(f.text))?.settings.string("a") == "Work Apps \u{e9}A\t", "settings.luau: escaped strings read back the same")
+} else { expect(false, "settings.luau: block comments and escapes read") }
+
 // Workspace rules on settings.luau
 let wsConf = NSTemporaryDirectory() + "hyprmac-ws-\(getpid()).conf"
-try? "general {\n    layout = dwindle\n}\nworkspace = 1, name:Web\nworkspace = 3, monitor:secondary, layout:scrolling\n".write(toFile: wsConf, atomically: true, encoding: .utf8)
+try? "general {\n    layout = dwindle\n}\nworkspace = 1, layout:scrolling\nworkspace = 3, monitor:secondary, layout:scrolling\n".write(toFile: wsConf, atomically: true, encoding: .utf8)
 let wsConfig = HyprConfig.load(path: wsConf)
 try? FileManager.default.removeItem(atPath: wsConf)
 if let f = try? SettingsFile(settingsText) {
     OmniSettings.applyWorkspaces(wsConfig, f.settings)
     let list = f.settings.find("workspaces")!.items.compactMap { item -> LuauTable? in if case .table(let t) = item { return t }; return nil }
     expect(list.count == 2, "workspaces: a missing workspace from the config is added")
-    expect(list[0].string("displayName") == "Web" && list[0].find("monitorAssignment")?.string("type") == "specificDisplay",
-           "workspaces: a rule without a monitor keeps OmniWM's display-specific assignment")
+    expect(list[0].string("displayName") == "Desk" && list[0].find("monitorAssignment")?.string("type") == "specificDisplay"
+           && list[0].string("layoutType") == "niri",
+           "workspaces: a rule without a monitor keeps a display-specific workspace's assignment and label, and sets its layout")
     expect(list[1].string("name") == "3" && list[1].string("layoutType") == "niri" && list[1].find("monitorAssignment")?.string("type") == "secondary",
            "workspaces: a new workspace gets the rule's monitor and layout")
 }

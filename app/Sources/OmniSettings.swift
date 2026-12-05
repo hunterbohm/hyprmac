@@ -160,6 +160,7 @@ final class LuauTable: Equatable {
             case "\n": out += "\\n"
             case "\r": out += "\\r"
             case "\t": out += "\\t"
+            case _ where c.value < 32 || c.value == 127: out += String(format: "\\%03d", c.value)
             default: out.unicodeScalars.append(c)
             }
         }
@@ -179,7 +180,20 @@ final class LuauTable: Equatable {
         func skip() {
             while i < text.count {
                 if text[i] == 32 || text[i] == 9 || text[i] == 10 || text[i] == 13 { i += 1; continue }
-                if text[i] == 45, i + 1 < text.count, text[i + 1] == 45 {  // -- comment to the end of the line
+                if text[i] == 45, i + 1 < text.count, text[i + 1] == 45 {
+                    i += 2
+                    // --[[ ... ]] or --[==[ ... ]==] block comment, else a comment to the end of the line.
+                    if i < text.count, text[i] == 91 {
+                        var j = i + 1, level = 0
+                        while j < text.count && text[j] == 61 { level += 1; j += 1 }
+                        if j < text.count, text[j] == 91 {
+                            let close = [93] + [UInt8](repeating: 61, count: level) + [93]
+                            i = j + 1
+                            while i < text.count && !(text[i] == 93 && Array(text[i..<min(i + close.count, text.count)]) == close) { i += 1 }
+                            i = min(i + close.count, text.count)
+                            continue
+                        }
+                    }
                     while i < text.count && text[i] != 10 { i += 1 }
                     continue
                 }
@@ -193,16 +207,40 @@ final class LuauTable: Equatable {
             let q = text[i]; i += 1
             var bytes: [UInt8] = []
             while i < text.count && text[i] != q {
-                if text[i] == 92, i + 1 < text.count {
-                    i += 1
-                    switch text[i] {
-                    case 110: bytes.append(10)
-                    case 114: bytes.append(13)
-                    case 116: bytes.append(9)
-                    default: bytes.append(text[i])
-                    }
-                } else { bytes.append(text[i]) }
+                guard text[i] == 92, i + 1 < text.count else { bytes.append(text[i]); i += 1; continue }
                 i += 1
+                let e = text[i]
+                func hexDigit(_ c: UInt8) -> UInt32? {
+                    switch c { case 48...57: return UInt32(c - 48); case 97...102: return UInt32(c - 87); case 65...70: return UInt32(c - 55); default: return nil }
+                }
+                switch e {
+                case 110: bytes.append(10); i += 1
+                case 114: bytes.append(13); i += 1
+                case 116: bytes.append(9); i += 1
+                case 97: bytes.append(7); i += 1
+                case 98: bytes.append(8); i += 1
+                case 102: bytes.append(12); i += 1
+                case 118: bytes.append(11); i += 1
+                case 10: bytes.append(10); i += 1
+                case 120:  // \xXX
+                    guard i + 2 < text.count, let h = hexDigit(text[i + 1]), let l = hexDigit(text[i + 2]) else { throw fail("bad \\x escape") }
+                    bytes.append(UInt8(h * 16 + l)); i += 3
+                case 117:  // \u{XXXX}
+                    guard i + 1 < text.count, text[i + 1] == 123 else { throw fail("bad \\u escape") }
+                    var j = i + 2, v: UInt32 = 0
+                    while j < text.count, let d = hexDigit(text[j]) { v = v * 16 + d; j += 1 }
+                    guard j < text.count, text[j] == 125, let scalar = Unicode.Scalar(v) else { throw fail("bad \\u escape") }
+                    bytes += Array(String(Character(scalar)).utf8); i = j + 1
+                case 122:  // \z skips the white space that follows
+                    i += 1
+                    while i < text.count && (text[i] == 32 || text[i] == 9 || text[i] == 10 || text[i] == 13) { i += 1 }
+                case 48...57:  // \ddd
+                    var j = i, v = 0
+                    while j < text.count && j < i + 3 && text[j] >= 48 && text[j] <= 57 { v = v * 10 + Int(text[j] - 48); j += 1 }
+                    guard v <= 255 else { throw fail("bad \\ddd escape") }
+                    bytes.append(UInt8(v)); i = j
+                default: bytes.append(e); i += 1  // \\ \" \'
+                }
             }
             guard i < text.count else { throw fail("unterminated string") }
             i += 1
@@ -505,8 +543,10 @@ enum OmniSettings {
             guard rule != nil || hasLayout else { continue }
             ws["layoutType"] = .string(rule?.layout.map(layoutName) ?? "default")
             guard let rule else { continue }
+            // A display-specific workspace whose rule names no monitor stays as OmniWM stored it, label included.
+            let specific = ws.find("monitorAssignment")?.string("type") == "specificDisplay"
+            if rule.monitor == nil && specific { continue }
             ws["displayName"] = rule.name.flatMap { $0.isEmpty ? nil : .string($0) }
-            // A display-specific assignment stays as OmniWM stored it unless the rule names main/secondary/tertiary.
             if let m = rule.monitor?.lowercased(), ["main", "secondary", "tertiary"].contains(m) {
                 ws["monitorAssignment"] = .table(LuauTable(fields: ["type": .string(m)]))
             } else if ws["monitorAssignment"] == nil {

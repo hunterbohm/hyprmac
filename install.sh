@@ -171,13 +171,17 @@ fi
 # shell.toml once and stopped reading it, so that one is replaced too.
 SHELL_LUAU="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/shell.luau"
 OLD_SHELL_TOML="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/shell.toml"
-if [[ ! -f "$SHELL_LUAU" ]] || grep -q '^-- HyprMac bar layout' "$SHELL_LUAU" \
-   || { [[ -f "$OLD_SHELL_TOML" ]] && grep -q '^# HyprMac bar layout' "$OLD_SHELL_TOML"; }; then
+OLD_IS_OURS=0; [[ -f "$OLD_SHELL_TOML" ]] && grep -q '^# HyprMac bar layout' "$OLD_SHELL_TOML" && OLD_IS_OURS=1
+if [[ ! -f "$SHELL_LUAU" ]] || grep -q '^-- HyprMac bar layout' "$SHELL_LUAU"; then
   cp "$REPO/bar/shell.luau" "$SHELL_LUAU"
+elif [[ $OLD_IS_OURS == 1 ]]; then
+  # OmniWM 0.9 converted HyprMac's shell.toml into this file; keep a copy in case it was edited since.
+  cp "$SHELL_LUAU" "$SHELL_LUAU.hyprmac-backup"
+  cp "$REPO/bar/shell.luau" "$SHELL_LUAU"
+  rm -f "$OLD_SHELL_TOML"
 else
   warn "Keeping your own $SHELL_LUAU (HyprMac's layout is in bar/shell.luau)"
 fi
-[[ -f "$OLD_SHELL_TOML" ]] && grep -q '^# HyprMac bar layout' "$OLD_SHELL_TOML" && rm -f "$OLD_SHELL_TOML"
 "$BREW" list --formula libimobiledevice >/dev/null 2>&1 || "$BREW" install libimobiledevice >/dev/null
 mkdir -p "$SHARE_DIR"
 cp "$REPO/bar/device-batteries.py" "$SHARE_DIR/device-batteries.py"
