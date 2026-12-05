@@ -17,6 +17,8 @@ enum Notifications {
     private static var lastStamp: [String]?
     /// The OmniWM version the patch script failed on, so the agent doesn't retry it every minute.
     private static var failedVersion: String?
+    /// The last failure logged, so a failure that repeats every minute is logged once.
+    private static var loggedFailure: String?
 
     static func startWatching() {
         guard timer == nil else { return }
@@ -38,10 +40,13 @@ enum Notifications {
         v.schedule(deadline: .now(), repeating: 60, leeway: .seconds(5))
         v.setEventHandler {
             switch patchWidget(force: false) {
-            case .patched(let version): Log.write("notifications: patched OmniWM \(version)'s widget again")
+            case .patched(let version):
+                loggedFailure = nil
+                Log.write("notifications: patched OmniWM \(version)'s widget again")
             case .failed(let version, let why):
-                if failedVersion != version { Log.write("notifications: couldn't patch OmniWM's widget: \(why)") }
                 if let version { failedVersion = version }
+                if !why.isEmpty && why != loggedFailure { Log.write("notifications: couldn't patch OmniWM's widget: \(why)") }
+                if !why.isEmpty { loggedFailure = why }
             case .current, .usersOwn: break
             }
         }
