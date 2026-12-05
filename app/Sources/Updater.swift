@@ -518,7 +518,7 @@ enum Updater {
         if status != 0 { throw failure(status, output) }
     }
 
-    private static func capture(_ path: String, _ arguments: [String]) -> (Int32, String) {
+    static func capture(_ path: String, _ arguments: [String]) -> (Int32, String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments

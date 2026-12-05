@@ -179,7 +179,9 @@ them itself (it looks for a part of macOS 27), and its list stops updating.
   its copy until it drops old ones itself.
 - HyprMac watches for notifications coming and going and tells the panel to update, so the bell's count
   stays right.
-- If you already made your own copy of that panel, the installer leaves it alone.
+- When OmniWM updates, HyprMac makes a fresh copy of its panel and edits it again within a minute, so an
+  old copy can't break the bell. `hyprctl patch-notifications` does it at once.
+- If you already made your own copy of that panel, HyprMac leaves it alone.
 
 **Notification banners**: macOS draws them just below the menu bar, or at the very top of the screen when
 the menu bar hides itself, which is under OmniWM's bar. HyprMac moves them down so they start just below
