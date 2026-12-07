@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds the tagged HEAD as a Developer ID signed, Apple-notarized HyprMac release and uploads it. Usage: release.sh [--no-upload]
-# Run it on a Mac with the Developer ID certificate in its keychain, under `infisical run --env=prod --` (see docs/RELEASING.md).
-# These are Bohm & Company's signing secrets, which Infisical keeps under HEREBY_* names:
+# Run it on a Mac with the Developer ID certificate in its keychain (see docs/RELEASING.md).
+# These are Bohm & Company's signing secrets, kept in Infisical's product-hereby project (/cli) under HEREBY_* names.
+# Any that are not already set are fetched with `secrets get --scope product-hereby` (the secret broker):
 #   HEREBY_SIGN_IDENTITY   the certificate's name, "Developer ID Application: <company> (<team id>)"
 #   HEREBY_TEAM_ID         the ten-character team id; updates must be signed by it
 #   Notarization, one of:  HEREBY_NOTARY_PROFILE (a `notarytool store-credentials` keychain profile), or
@@ -29,6 +30,16 @@ if [[ -n "$(git -C "$here" status --porcelain)" ]]; then
     printf 'Not releasing: the clone has uncommitted or untracked files, so the build would not match %s.\n' "$version" >&2
     exit 1
 fi
+names=(HEREBY_SIGN_IDENTITY HEREBY_TEAM_ID)
+[[ -n "${HEREBY_NOTARY_PROFILE:-}" ]] || names+=(HEREBY_NOTARY_KEY HEREBY_NOTARY_KEY_ID HEREBY_NOTARY_ISSUER)
+if command -v secrets >/dev/null; then
+    for name in "${names[@]}"; do
+        [[ -n "${!name:-}" ]] && continue
+        value="$(secrets get --scope product-hereby "$name" 2>/dev/null)" || value=""
+        [[ -n "$value" ]] && printf -v "$name" '%s' "$value"
+    done
+    unset value
+fi
 missing=()
 for name in HEREBY_SIGN_IDENTITY HEREBY_TEAM_ID; do
     [[ -n "${!name:-}" ]] || missing+=("$name")
@@ -39,7 +50,7 @@ if [[ -z "${HEREBY_NOTARY_PROFILE:-}" ]]; then
     done
 fi
 if [[ ${#missing[@]} -gt 0 ]]; then
-    printf 'Not releasing: missing %s. Run it under `infisical run --env=prod --`; see docs/RELEASING.md.\n' "${missing[*]}" >&2
+    printf 'Not releasing: missing %s. `secrets get --scope product-hereby` could not fetch them; see docs/RELEASING.md.\n' "${missing[*]}" >&2
     exit 1
 fi
 if [[ ! "$HEREBY_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then printf 'HEREBY_TEAM_ID is not a team id.\n' >&2; exit 1; fi

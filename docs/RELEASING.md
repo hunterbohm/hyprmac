@@ -34,7 +34,8 @@ the OmniWM widgets and login items that `install.sh` manages, which Sparkle woul
 
 1. Install the "Developer ID Application" certificate in the login keychain of the Mac that releases. Check it:
    `security find-identity -v -p codesigning` lists `"Developer ID Application: <company> (<TEAM ID>)"`.
-2. Infisical (prod, path `/`) holds the signing secrets under the names the company's other Mac app uses:
+2. Infisical's `product-hereby` project (`/cli` tier) holds the signing secrets under the names the company's other Mac
+   app uses. `release.sh` fetches any that are not already set with `secrets get --scope product-hereby`:
 
    | Name | Value |
    | --- | --- |
@@ -47,7 +48,7 @@ the OmniWM widgets and login items that `install.sh` manages, which Sparkle woul
 
 1. Merge to `master`, then tag the commit `vX.Y.Z` (three numbers; the app reads the version from the tag) and check
    out that tag in a clean clone.
-2. `infisical run --env=prod -- ./release.sh` builds, signs, notarizes, staples, zips, runs the zip through the
+2. `./release.sh` builds, signs, notarizes, staples, zips, runs the zip through the
    updater's own checks (`hyprmac update --verify ZIP TAG`), pushes the tag's release to GitHub and marks it latest.
    `--no-upload` stops after writing `build/release/<tag>/HyprMac-<tag>.zip`. Push the tag to GitHub before
    uploading (`--verify-tag`).
