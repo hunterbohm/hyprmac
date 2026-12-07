@@ -79,15 +79,14 @@ end
 function popout(ctx)
     local _, drawer = split(ctx)
     local size, cell, scale = sizes(ctx)
-    local rows = { gap = 4 * scale, center = false }
-    local row = nil
+    local lines = {}
     for index, item in drawer do
-        if (index - 1) % PER_ROW == 0 then
-            row = { gap = 4 * scale }
-            rows[#rows + 1] = row
-        end
-        row[#row + 1] = icon(item, false, cell, size)
+        if (index - 1) % PER_ROW == 0 then lines[#lines + 1] = { gap = 4 * scale } end
+        local line = lines[#lines]
+        line[#line + 1] = icon(item, false, cell, size)
     end
+    local rows = { gap = 4 * scale, center = false }
+    for _, line in lines do rows[#rows + 1] = ui.row(line) end
     rows[#rows + 1] = look.text{ text = "Right-click an app to pin it in the bar", size = 11,
         color = "secondaryForeground" }
     return ui.stack{ pad = 8 * scale, ui.column(rows) }
