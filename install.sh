@@ -144,26 +144,25 @@ TRAY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/tray"
 rm -rf "$TRAY_DIR/icons"; mkdir -p "$TRAY_DIR"
 cp "$REPO/bar/tray/init.luau" "$TRAY_DIR/"
 touch "$TRAY_DIR/.hyprmac"
-# Appearance: a Light/Dark mode button (HyprMac does the switch).
+# Light/Dark mode lives in OmniWM's own Control Center now, so the old button is removed.
 APPEARANCE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/appearance"
-mkdir -p "$APPEARANCE_DIR"
-cp "$REPO/bar/appearance/init.luau" "$APPEARANCE_DIR/"
-touch "$APPEARANCE_DIR/.hyprmac"
-# Focus: a button that opens Apple's Focus list (HyprMac opens it through Control Center).
+[[ -f "$APPEARANCE_DIR/.hyprmac" ]] && rm -rf "$APPEARANCE_DIR"
+# Focus: the mode that is on, shown in the bar only while one is on (HyprMac reads and switches Focus).
 FOCUS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/focus"
 mkdir -p "$FOCUS_DIR"
 cp "$REPO/bar/focus/init.luau" "$FOCUS_DIR/"
 touch "$FOCUS_DIR/.hyprmac"
-# Notifications: OmniWM's panel can't clear them on macOS 26 (it looks for a macOS 27 helper), so its Clear All
-# and x buttons hide them in the bar instead. That edits OmniWM's own widget, copied fresh each install, and
-# HyprMac's agent copies it again whenever OmniWM updates (the script stays in $SHARE_DIR).
+# OmniWM's own widgets, edited: the notifications panel can't clear them on macOS 26 (it looks for a macOS 27
+# helper), so its Clear All and x hide them in the bar instead; Control Center gets a Focus section under Dark
+# Mode. Each is OmniWM's widget, copied fresh each install, and HyprMac's agent copies it again whenever OmniWM
+# updates (the scripts stay in $SHARE_DIR).
 mkdir -p "$SHARE_DIR"
-cp "$REPO/bar/notifications-patch.py" "$SHARE_DIR/notifications-patch.py"
-patched=0; "$BIN_DIR/hyprmac" patch-notifications >/dev/null || patched=$?
+cp "$REPO/bar/notifications-patch.py" "$REPO/bar/control-center-patch.py" "$SHARE_DIR/"
+patched=0; "$BIN_DIR/hyprmac" patch-bar >/dev/null || patched=$?
 if [[ $patched == 2 ]]; then
-  warn "Keeping your own notifications widget, so its Clear All may fail on macOS 26"
+  warn "Keeping your own notifications or Control Center widget; run hyprctl patch-bar to see which"
 elif [[ $patched != 0 ]]; then
-  warn "Couldn't patch the bar's notification Clear All; it may fail on macOS 26"
+  warn "Couldn't patch OmniWM's notifications or Control Center widget; run hyprctl patch-bar to see why"
 fi
 # Let macOS know HyprMac opens hyprmac:// links (the tray's clicks).
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true

@@ -8,7 +8,8 @@ return {
             center = {},
             trailing = {
                 "media", "notifications", "tray", "volume", "wifi", "battery-details",
-                "appearance", "focus", "control-center", "system-stats", "clock",
+                -- Focus shows only while one is on; Light/Dark and turning Focus on are in Control Center.
+                "focus", "control-center", "system-stats", "clock",
             },
             workspaceBar = {
                 -- No blurred strip behind the bar, like the macOS menu bar.

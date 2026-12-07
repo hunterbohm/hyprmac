@@ -53,6 +53,8 @@ FOCUS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/focus"
 [[ -f "$FOCUS_DIR/.hyprmac" ]] && rm -rf "$FOCUS_DIR" && say "Removed the Focus button from OmniWM's bar"
 NOTIFY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/notifications"
 [[ -f "$NOTIFY_DIR/.hyprmac" ]] && rm -rf "$NOTIFY_DIR" && say "Gave the notifications panel back to OmniWM"
+CC_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/control-center"
+[[ -f "$CC_DIR/.hyprmac" ]] && rm -rf "$CC_DIR" && say "Gave Control Center back to OmniWM"
 rm -rf "$SHARE_DIR"
 
 # Put back the OmniWM settings from before HyprMac changed them (OmniWM's own shortcuts were off).
