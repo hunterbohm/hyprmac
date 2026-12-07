@@ -89,13 +89,14 @@ expect(bad.failedMarker == "0.3.0" && !bad.stagedLeft && !bad.jobLeft, "installe
 
 // Focus: reading macOS's Focus files (shapes copied from macOS 26.5) and the shortcut list
 let modeStore: [String: Any] = ["modeConfigurations": [
-    "com.apple.focus.work": ["created": 200.0, "mode": ["name": "Work", "symbolImageName": "briefcase.fill", "tintColorName": "systemTealColor"]],
+    "com.apple.focus.work": ["created": 200.0, "mode": ["name": "Work", "symbolImageName": "person.lanyardcard.fill", "tintColorName": "systemTealColor"]],
     "com.apple.donotdisturb.mode.default": ["created": 100.0, "mode": ["name": "Do Not Disturb", "symbolImageName": "moon.fill", "tintColorName": "systemIndigoColor"]],
     "com.apple.focus.made-up": ["created": 300.0, "mode": ["name": "Made Up", "symbolImageName": "no.such.symbol.here", "tintColorName": "noSuchColor"]],
 ]]
 let focusModes = Focus.modes(from: modeStore)
 expect(focusModes.map(\.id) == ["com.apple.donotdisturb.mode.default", "com.apple.focus.work", "com.apple.focus.made-up"], "focus modes: oldest first")
 expect(focusModes[0].symbol == "moon.fill" && focusModes[0].tint.hasPrefix("#") && focusModes[0].tint.count == 7, "focus mode: symbol kept, tint as #RRGGBB")
+expect(focusModes[1].symbol == "lanyardcard.fill", "focus mode: Work's private symbol becomes its public look-alike, not the moon")
 expect(focusModes[2].symbol == "moon.fill" && focusModes[2].tint == "accent", "focus mode: unknown symbol and color fall back")
 let onStore: [String: Any] = ["storeAssertionRecords": [
     ["assertionStartDateTimestamp": 10.0, "assertionDetails": ["assertionDetailsModeIdentifier": "com.apple.focus.work"]],

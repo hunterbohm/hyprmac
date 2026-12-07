@@ -15,15 +15,14 @@ enum Paths {
         if let x = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"], x.hasPrefix("/") { return x + "/omniwm/settings.luau" }
         return home + "/.config/omniwm/settings.luau"
     }()
-    /// OmniWM's notifications widget, ejected into the user's config and patched by bar/notifications-patch.py.
-    static let notificationsWidget: String = {
+    /// Where OmniWM's shell widgets live in the user's config. HyprMac ejects some of OmniWM's own widgets there
+    /// and patches them (`WidgetPatch`).
+    static let shellWidgets: String = {
         let config = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? home + "/.config"
-        return config + "/omniwm/shell/widgets/notifications"
+        return config + "/omniwm/shell/widgets"
     }()
-    /// Present when HyprMac patched that widget; it holds the OmniWM version the patch was made against.
-    static let patchedNotificationsMarker = notificationsWidget + "/.hyprmac"
-    /// install.sh copies bar/notifications-patch.py here so the agent can patch again after OmniWM updates.
-    static let notificationsPatchScript = home + "/.local/share/hyprmac/notifications-patch.py"
+    /// install.sh copies the bar/*-patch.py scripts here so the agent can patch again after OmniWM updates.
+    static let shareDir = home + "/.local/share/hyprmac"
     static let notificationDatabase = home + "/Library/Group Containers/group.com.apple.usernoted/db2/db"
 }
 

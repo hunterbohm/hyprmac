@@ -1,7 +1,8 @@
--- HyprMac focus: Focus modes in OmniWM's bar, in a panel like the Bluetooth and battery panels. The button
--- shows the mode that is on (its own symbol and color) or a plain moon; the panel lists your modes, and a
--- click switches one on or off. HyprMac reads the modes from macOS and hands them over as the `hyprmac_focus`
--- value; its hyprmac://focus links switch a mode and set up what switching needs.
+-- HyprMac focus: the Focus mode that is on, in OmniWM's bar, with a panel like the Bluetooth and battery panels.
+-- The button shows only while a Focus is on (its own symbol and color), so it takes no room otherwise; with
+-- Focus off, Control Center's Focus section (bar/control-center-patch.py) lists the modes. The panel lists your
+-- modes, and a click switches one on or off. HyprMac reads the modes from macOS and hands them over as the
+-- `hyprmac_focus` value; its hyprmac://focus links switch a mode and set up what switching needs.
 
 local look = require("../lib/look")
 
@@ -77,14 +78,16 @@ end
 
 function render(ctx)
     local s = state(ctx)
-    local symbol, color = "moon", nil
+    if not s.mode and not s.on then
+        return ui.box{ w = 0, h = 0 }
+    end
+    -- A Focus the files don't name (one a schedule turned on) shows a filled moon.
+    local symbol, color = "moon.fill", "accent"
     if s.mode then
         symbol, color = s.mode.symbol, s.mode.tint
-    elseif s.on then
-        symbol, color = "moon.fill", "accent"
     end
     return look.bar(ctx, {
-        help = if s.mode then s.mode.name elseif s.on then "A Focus is on" else "Focus",
+        help = if s.mode then s.mode.name .. " Focus is on" else "A Focus is on",
         onClick = ui.popout,
         look.glyph{ name = symbol, size = look.px(ctx, "symbol"), color = color },
     })

@@ -257,12 +257,18 @@ enum Focus {
         let configs = store["modeConfigurations"] as? [String: [String: Any]] ?? [:]
         return configs.compactMap { id, config -> Mode? in
             guard let mode = config["mode"] as? [String: Any], let name = mode["name"] as? String else { return nil }
-            let symbol = (mode["symbolImageName"] as? String).flatMap {
-                NSImage(systemSymbolName: $0, accessibilityDescription: nil) == nil ? nil : $0
-            } ?? "moon.fill"
+            let symbol = (mode["symbolImageName"] as? String).flatMap(publicSymbol) ?? "moon.fill"
             return Mode(id: id, name: name, symbol: symbol, tint: hex(mode["tintColorName"] as? String),
                         created: config["created"] as? Double ?? 0)
         }.sorted { ($0.created, $0.name) < ($1.created, $1.name) }
+    }
+
+    /// The symbol to draw for a mode's `symbolImageName`. Some of Apple's own modes use private symbols the bar
+    /// can't draw (Work is `person.lanyardcard.fill`); their public look-alike without the person (`lanyardcard.fill`)
+    /// keeps the mode recognizable instead of falling back to Do Not Disturb's moon.
+    static func publicSymbol(_ name: String) -> String? {
+        let candidates = [name] + (name.hasPrefix("person.") ? [String(name.dropFirst("person.".count))] : [])
+        return candidates.first { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil }
     }
 
     private static func readAssertions(_ read: [String: Any]) {

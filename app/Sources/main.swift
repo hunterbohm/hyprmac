@@ -144,6 +144,7 @@ final class Daemon: NSObject, NSApplicationDelegate {
         reload(reason: "startup")
         Tray.start(hide: trayHidden())
         Notifications.startWatching()
+        WidgetPatch.startWatching()
         Banners.start()
         // Signed releases look for a newer release once a day and install it when you are idle or at the next login.
         // `check_updates = false` in `hyprmac { }` turns all of it off; `auto_update = false` keeps the notice only.
@@ -222,12 +223,11 @@ final class Daemon: NSObject, NSApplicationDelegate {
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
-    /// The bar's tray widget opens hyprmac://tray/<bundle>/<index> when you click a menu bar app, its
-    /// appearance widget hyprmac://appearance/toggle, and its focus widget hyprmac://focus.
+    /// The bar's tray widget opens hyprmac://tray/<bundle>/<index> when you click a menu bar app, and the
+    /// focus widget and Control Center hyprmac://focus.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "hyprmac" {
             switch url.host {
-            case "appearance": Appearance.handle(url)
             case "focus": Focus.handle(url)
             default: Tray.handle(url)
             }
@@ -293,8 +293,8 @@ func printUsage() {
       binds                  list keybinds
       check [file]           check a config for errors
       apply                  write the config's look and feel into OmniWM now
-      patch-notifications    copy OmniWM's notifications panel again and patch its Clear All (the agent
-                             also does this when OmniWM updates)
+      patch-bar              copy OmniWM's notifications and Control Center widgets again and patch them
+                             (the agent also does this when OmniWM updates)
       status                 show whether the agent runs and has permission
       update [--check]       install the newest signed release now (--check only looks). Signed copies also
                              update themselves when idle; turn that off with auto_update = false in hyprmac { }
@@ -362,13 +362,22 @@ func cli(_ args: [String]) -> Int32 {
         print(OmniSettings.apply(c) ?? "OmniWM settings already match")
         OmniSettings.ensureOmniWMPickedUp()
         return 0
-    case "patch-notifications":
-        switch Notifications.patchWidget(force: true) {
-        case .patched(let version): print("patched the notifications panel of OmniWM \(version)"); return 0
-        case .current: return 0
-        case .usersOwn: print("keeping your own notifications widget in \(Paths.notificationsWidget)"); return 2
-        case .failed(_, let why): print("couldn't patch the notifications panel: \(why)"); return 1
+    case "patch-bar":
+        // 0 patched or current, 2 a widget is the user's own copy, 1 a patch failed.
+        var code: Int32 = 0
+        for patch in WidgetPatch.all {
+            switch patch.apply(force: true) {
+            case .patched(let version): print("patched OmniWM \(version)'s \(patch.widget) widget")
+            case .current: break
+            case .usersOwn:
+                print("keeping your own \(patch.widget) widget in \(patch.dir)")
+                if code == 0 { code = 2 }
+            case .failed(_, let why):
+                print("couldn't patch the \(patch.widget) widget: \(why)")
+                code = 1
+            }
         }
+        return code
     case "status":
         let p = runningPid()
         print(p.map { "agent: running (pid \($0))" } ?? "agent: not running")

@@ -158,16 +158,17 @@ where the app's hidden menu bar item sits, on the right side of the screen you c
 - Tray icons are 20 points with a small gap between them, bigger than macOS's own menu bar icons, so they are
   easy to tell apart and click.
 
-**Light and Dark mode**: the half-filled circle next to Control Center switches macOS between Light and Dark,
-the same setting as System Settings → Appearance. Scripts can open `hyprmac://appearance/toggle`, `/light` or `/dark`.
+**Light and Dark mode**: in OmniWM's Control Center (the switches icon), under Dark Mode, so it takes no room
+in the bar.
 
-**Focus**: the moon opens a Focus panel in the bar with your modes (Do Not Disturb, Work, Sleep and the
-rest) and their icons. Click one to turn it on, or the one that is on to turn it off. While a Focus is on, the
-moon becomes that mode's icon in its color, within a second. Two things to set up once, both from the panel:
+**Focus**: the bar shows a Focus icon only while a Focus is on: that mode's own icon in its color (Work's ID
+card, Sleep's bed), within a second. Click it for the panel with your modes. With Focus off, open Control
+Center and click Focus, under Dark Mode, to see your modes (Do Not Disturb, Work, Sleep and the rest); click
+one to turn it on, or the one that is on to turn it off. Two things to set up once, both from that list:
 - **Full Disk Access** for HyprMac (System Settings → Privacy & Security), to read your modes and which one is
   on: macOS keeps them in `~/Library/DoNotDisturb`, which needs it.
-- **Add the HyprMac Focus shortcut**: the panel makes it, and Shortcuts asks you to add it. Shortcuts is the
-  only way macOS lets an app other than Apple's switch Focus. When you add a Focus mode, the panel asks you to
+- **Add the HyprMac Focus shortcut**: the list makes it, and Shortcuts asks you to add it. Shortcuts is the
+  only way macOS lets an app other than Apple's switch Focus. When you add a Focus mode, the list asks you to
   add the shortcut again (choose Replace).
 
 A Focus that a schedule turned on shows as a filled moon. Scripts can open `hyprmac://focus/toggle/<mode id>`.
@@ -180,8 +181,9 @@ them itself (it looks for a part of macOS 27), and its list stops updating.
 - HyprMac watches for notifications coming and going and tells the panel to update, so the bell's count
   stays right.
 - When OmniWM updates, HyprMac makes a fresh copy of its panel and edits it again within a minute, so an
-  old copy can't break the bell. `hyprctl patch-notifications` does it at once.
-- If you already made your own copy of that panel, HyprMac leaves it alone.
+  old copy can't break the bell. It does the same for Control Center's Focus section. `hyprctl patch-bar`
+  does both at once.
+- If you already made your own copy of that panel or of Control Center, HyprMac leaves it alone.
 
 **Notification banners**: macOS draws them just below the menu bar, or at the very top of the screen when
 the menu bar hides itself, which is under OmniWM's bar. HyprMac moves them down so they start just below
