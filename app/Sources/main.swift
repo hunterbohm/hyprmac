@@ -160,11 +160,13 @@ final class Daemon: NSObject, NSApplicationDelegate {
         installTap()
 
         // Hyprland reloads on save; poll the config files' timestamps (cheap, and survives editors that replace files).
-        // The same tick keeps the real macOS menu bar invisible under OmniWM's bar and lights the Focus button.
+        // The same tick keeps the real macOS menu bar invisible under OmniWM's bar, lights the Focus button, and floats
+        // reading-mode windows back once their workspace shows however it was switched to.
         Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.checkForChanges()
             NativeMenuBar.update()
             Focus.update()
+            if ReadingWindows.hasPending() { Dispatchers.omniQueue.async { ReadingWindows.restorePending() } }
         }
         // Screens changing shifts the menu bar height that the top gap is computed from.
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in

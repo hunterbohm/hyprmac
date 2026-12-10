@@ -34,8 +34,11 @@ enum Settings {
 enum Log {
     private static let queue = DispatchQueue(label: "hyprmac.log")
     static var echo = false
+    /// The unit tests turn the log off so they never write to the real one.
+    static var muted = false
 
     static func write(_ message: String) {
+        guard !muted else { return }
         let line = "\(stamp(Date())) \(message)\n"
         if echo { FileHandle.standardError.write(line.data(using: .utf8)!) }
         queue.async {
