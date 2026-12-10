@@ -262,5 +262,151 @@ if let f = try? SettingsFile(settingsText) {
            "workspaces: a new workspace gets the rule's monitor and layout")
 }
 
+// Reading mode: windows it floated go back in the tiling when a workspace move touches them
+/// OmniWM as `ReadingWindows` sees it: `query windows` (all or `--focused`), `window toggle-floating` and
+/// `window focus` / `navigate`. `stealsFocus`: a window tiled on the focused workspace takes focus (the worst case).
+final class FakeOmni {
+    var windows: [ReadingWindows.Live]
+    var calls: [[String]] = []
+    var stealsFocus = false
+    init(_ windows: [ReadingWindows.Live]) { self.windows = windows }
+
+    func run(_ args: [String]) -> Dispatchers.Result {
+        calls.append(args)
+        if args.starts(with: ["query", "windows"]) {
+            let list = args.contains("--focused") ? windows.filter(\.focused) : windows
+            let json: [String: Any] = ["ok": true, "result": ["kind": "windows", "payload": ["windows": list.map { w -> [String: Any] in
+                ["id": w.id, "mode": w.floating ? "floating" : "tiling", "isFocused": w.focused, "isScratchpad": w.scratchpad,
+                 "workspace": ["id": w.workspace, "number": 0]]
+            }]]]
+            return Dispatchers.Result(status: 0, output: String(data: try! JSONSerialization.data(withJSONObject: json), encoding: .utf8)!)
+        }
+        if args.count == 3, args[0] == "window", let i = windows.firstIndex(where: { $0.id == args[2] }) {
+            switch args[1] {
+            case "toggle-floating":
+                windows[i].floating.toggle()
+                if stealsFocus, windows[i].workspace == focusedWorkspace { focus(args[2]) }
+            case "focus", "navigate": focus(args[2])
+            default: break
+            }
+            return Dispatchers.Result(status: 0, output: "executed")
+        }
+        return Dispatchers.Result(status: 1, output: "unexpected")
+    }
+
+    var focusedWorkspace: String? { windows.first(where: \.focused)?.workspace }
+    func focus(_ id: String) { for i in windows.indices { windows[i].focused = windows[i].id == id } }
+    func mode(_ id: String) -> String { windows.first { $0.id == id }.map { $0.floating ? "floating" : "tiling" } ?? "gone" }
+    var toggled: [String] { calls.filter { $0.starts(with: ["window", "toggle-floating"]) }.map { $0[2] } }
+
+    /// `movetoworkspace` (follow) or `movetoworkspacesilent` of the focused window to `to`. Silent leaves focus on
+    /// `silentFocus`, as OmniWM focuses the next window on the source workspace.
+    func move(to: String, follow: Bool, silentFocus: String? = nil) {
+        guard let i = windows.firstIndex(where: \.focused) else { return }
+        windows[i].workspace = to
+        if !follow { focus(silentFocus ?? "") }
+    }
+}
+
+let readingState = NSTemporaryDirectory() + "hyprmac-reading-\(getpid())/reading-mode"
+func readingCase(_ tracked: Set<String>, _ windows: [ReadingWindows.Live], follow: Bool = true, stealsFocus: Bool = false,
+                 _ move: (FakeOmni) -> Void) -> (omni: FakeOmni, tracked: Set<String>) {
+    ReadingWindows.save(tracked, readingState)
+    let omni = FakeOmni(windows)
+    omni.stealsFocus = stealsFocus
+    ReadingWindows.afterMove(follow: follow, omni: omni.run, path: readingState, pause: { _ in }) { move(omni) }
+    return (omni, ReadingWindows.load(readingState))
+}
+typealias W = ReadingWindows.Live
+
+// The store
+ReadingWindows.save([], readingState)
+expect(ReadingWindows.load(readingState).isEmpty && !FileManager.default.fileExists(atPath: readingState), "reading store: empty means no file")
+ReadingWindows.add("ow_A", readingState); ReadingWindows.add("ow_B", readingState); ReadingWindows.add("ow_A", readingState)
+expect(ReadingWindows.load(readingState) == ["ow_A", "ow_B"], "reading store: add keeps one line per window")
+ReadingWindows.remove("ow_A", readingState)
+expect(ReadingWindows.load(readingState) == ["ow_B"], "reading store: remove drops the window")
+ReadingWindows.remove("ow_B", readingState)
+expect(!FileManager.default.fileExists(atPath: readingState), "reading store: removing the last window removes the file")
+
+// 1. The reading-mode window itself moves (movetoworkspace follows it)
+var rc = readingCase(["ow_A"], [W(id: "ow_A", workspace: "ws1", floating: true, focused: true), W(id: "ow_X", workspace: "ws1", floating: false),
+                                W(id: "ow_Y", workspace: "ws2", floating: false)]) { $0.move(to: "ws2", follow: true) }
+expect(rc.omni.toggled == ["ow_A"] && rc.omni.mode("ow_A") == "tiling" && rc.tracked.isEmpty,
+       "reading mode: moving the reading window to another workspace tiles it and forgets it")
+expect(rc.omni.windows.first(where: \.focused)?.id == "ow_A", "reading mode: movetoworkspace keeps focus on the moved window")
+
+// 2. Another window moves into the reading window's workspace, silently and following
+rc = readingCase(["ow_A"], [W(id: "ow_A", workspace: "ws1", floating: true), W(id: "ow_B", workspace: "ws2", floating: false, focused: true),
+                            W(id: "ow_Z", workspace: "ws2", floating: false)], follow: false, stealsFocus: true) {
+    $0.move(to: "ws1", follow: false, silentFocus: "ow_Z")
+}
+expect(rc.omni.toggled == ["ow_A"] && rc.omni.mode("ow_A") == "tiling" && rc.omni.mode("ow_B") == "tiling" && rc.tracked.isEmpty,
+       "reading mode: a window moved silently into its workspace tiles it")
+expect(rc.omni.windows.first(where: \.focused)?.id == "ow_Z", "reading mode: movetoworkspacesilent leaves focus on the source workspace")
+rc = readingCase(["ow_A"], [W(id: "ow_A", workspace: "ws1", floating: true), W(id: "ow_B", workspace: "ws2", floating: false, focused: true)],
+                 stealsFocus: true) { o in o.move(to: "ws1", follow: true) }
+expect(rc.omni.toggled == ["ow_A"] && rc.omni.windows.first(where: \.focused)?.id == "ow_B"
+       && rc.omni.calls.contains(["window", "navigate", "ow_B"]),
+       "reading mode: a window followed into its workspace tiles it, and focus is put back on the moved window")
+
+// OmniWM hands focus on after the move, so it can rest somewhere else: it is steered back
+rc = readingCase(["ow_A"], [W(id: "ow_A", workspace: "ws1", floating: true), W(id: "ow_B", workspace: "ws2", floating: false, focused: true),
+                            W(id: "ow_Z", workspace: "ws2", floating: false)]) { o in o.move(to: "ws1", follow: true); o.focus("ow_Z") }
+expect(rc.omni.windows.first(where: \.focused)?.id == "ow_B", "reading mode: movetoworkspace whose focus lagged behind ends on the moved window")
+rc = readingCase(["ow_A"], [W(id: "ow_A", workspace: "ws1", floating: true), W(id: "ow_B", workspace: "ws2", floating: false, focused: true),
+                            W(id: "ow_Z", workspace: "ws2", floating: false)], follow: false) { $0.move(to: "ws1", follow: false) }
+expect(rc.omni.windows.first(where: \.focused)?.id == "ow_Z", "reading mode: movetoworkspacesilent that lost focus gets it back on the source workspace")
+
+// 3. A window moves out of the reading window's workspace
+rc = readingCase(["ow_A"], [W(id: "ow_A", workspace: "ws1", floating: true), W(id: "ow_B", workspace: "ws1", floating: false, focused: true)],
+                 follow: false) { $0.move(to: "ws2", follow: false, silentFocus: "ow_A") }
+expect(rc.omni.toggled == ["ow_A"] && rc.omni.mode("ow_A") == "tiling" && rc.tracked.isEmpty,
+       "reading mode: a window moved out of its workspace tiles it")
+
+// 4. A reading window on an unrelated workspace stays as it is
+rc = readingCase(["ow_A", "ow_C"], [W(id: "ow_A", workspace: "ws1", floating: true, focused: true), W(id: "ow_C", workspace: "ws3", floating: true)]) {
+    $0.move(to: "ws2", follow: true)
+}
+expect(rc.omni.toggled == ["ow_A"] && rc.omni.mode("ow_C") == "floating" && rc.tracked == ["ow_C"],
+       "reading mode: a reading window on an unrelated workspace stays floating and tracked")
+
+// 5. A move that stays on the same workspace does nothing
+rc = readingCase(["ow_A"], [W(id: "ow_A", workspace: "ws1", floating: true), W(id: "ow_B", workspace: "ws1", floating: false, focused: true)]) {
+    $0.move(to: "ws1", follow: true)
+}
+expect(rc.omni.toggled.isEmpty && rc.omni.mode("ow_A") == "floating" && rc.tracked == ["ow_A"],
+       "reading mode: a move to the same workspace leaves the reading window alone")
+
+// 6. A stale id (tiled since, or closed) is dropped and never floated again
+rc = readingCase(["ow_A", "ow_D", "ow_gone"], [W(id: "ow_A", workspace: "ws3", floating: true), W(id: "ow_D", workspace: "ws1", floating: false),
+                                               W(id: "ow_B", workspace: "ws2", floating: false, focused: true)]) { $0.move(to: "ws1", follow: true) }
+expect(rc.omni.toggled.isEmpty && rc.omni.mode("ow_D") == "tiling" && rc.tracked == ["ow_A"],
+       "reading mode: an already-tiled or closed id is pruned and not toggled")
+
+// 7. A window floated some other way stays floating
+rc = readingCase(["ow_A"], [W(id: "ow_A", workspace: "ws1", floating: true), W(id: "ow_F", workspace: "ws1", floating: true),
+                            W(id: "ow_B", workspace: "ws2", floating: false, focused: true)]) { $0.move(to: "ws1", follow: true) }
+expect(rc.omni.toggled == ["ow_A"] && rc.omni.mode("ow_F") == "floating", "reading mode: a non-reading floating window stays floating")
+
+// A scratchpad keeps the window on its workspace: no tiling, and a reading window sent there is no longer tracked
+rc = readingCase(["ow_A"], [W(id: "ow_A", workspace: "ws1", floating: true, focused: true)]) { o in o.windows[0].scratchpad = true }
+expect(rc.omni.toggled.isEmpty && rc.omni.mode("ow_A") == "floating" && rc.tracked.isEmpty,
+       "reading mode: a reading window sent to a scratchpad stays floating and is forgotten")
+
+// Nothing in reading mode: the move runs with no extra queries
+rc = readingCase([], [W(id: "ow_B", workspace: "ws1", floating: false, focused: true)]) { $0.move(to: "ws2", follow: true) }
+expect(rc.omni.calls.isEmpty && rc.omni.windows[0].workspace == "ws2", "reading mode: no reading windows means no queries")
+
+// 8. togglefloating on a reading window takes it out of reading mode
+ReadingWindows.save(["ow_A", "ow_C"], readingState)
+let toggleOmni = FakeOmni([W(id: "ow_A", workspace: "ws1", floating: true, focused: true), W(id: "ow_C", workspace: "ws3", floating: true)])
+ReadingWindows.forgetFocused(omni: toggleOmni.run, path: readingState)
+expect(ReadingWindows.load(readingState) == ["ow_C"], "reading mode: togglefloating forgets the focused reading window")
+toggleOmni.focus("ow_none")
+ReadingWindows.forgetFocused(omni: toggleOmni.run, path: readingState)
+expect(ReadingWindows.load(readingState) == ["ow_C"], "reading mode: togglefloating on another window keeps the list")
+try? FileManager.default.removeItem(atPath: (readingState as NSString).deletingLastPathComponent)
+
 print(failures == 0 ? "all passed" : "\(failures) failed")
 exit(failures == 0 ? 0 : 1)

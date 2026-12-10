@@ -191,6 +191,7 @@ enum Dispatchers {
             omniCommand(["close-focused-window"])
             refocusAfterClose()
         case "togglefloating", "setfloating", "settiled":
+            ReadingWindows.forgetFocused()
             omniCommand(["toggle-focused-window-floating"])
         case "fullscreen", "fullscreenstate":
             if arg == "native" || arg == "2" { omniCommand(["toggle-native-fullscreen"]) }
@@ -219,16 +220,20 @@ enum Dispatchers {
         case "movetoworkspace", "movetoworkspacesilent":
             let follow = dispatcher == "movetoworkspace"
             let target = arg.split(separator: ",").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? arg
-            if target.lowercased().hasPrefix("special") {
-                omniCommand(["scratchpad", "assign", scratchSlot(target)])
-            } else if let n = Int(target) {
-                moveFocused(to: String(n), follow: follow)
-            } else if ["+1", "e+1", "r+1", "m+1"].contains(target) {
-                moveFocused(to: "down", follow: follow)
-            } else if ["-1", "e-1", "r-1", "m-1"].contains(target) {
-                moveFocused(to: "up", follow: follow)
-            } else {
-                Log.write("\(dispatcher): unsupported target '\(target)'")
+            // Reading-mode windows the move touches go back in the tiling. A scratchpad keeps the window on its
+            // workspace, so `special` never counts as a move.
+            ReadingWindows.afterMove(follow: follow) {
+                if target.lowercased().hasPrefix("special") {
+                    omniCommand(["scratchpad", "assign", scratchSlot(target)])
+                } else if let n = Int(target) {
+                    moveFocused(to: String(n), follow: follow)
+                } else if ["+1", "e+1", "r+1", "m+1"].contains(target) {
+                    moveFocused(to: "down", follow: follow)
+                } else if ["-1", "e-1", "r-1", "m-1"].contains(target) {
+                    moveFocused(to: "up", follow: follow)
+                } else {
+                    Log.write("\(dispatcher): unsupported target '\(target)'")
+                }
             }
         case "togglespecialworkspace":
             omniCommand(["scratchpad", "toggle", scratchSlot(arg)])
