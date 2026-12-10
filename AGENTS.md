@@ -19,7 +19,8 @@ dispatcher through OmniWM's `omniwmctl`. It also writes the look-and-feel settin
   (made once, kept in `~/.config/hyprmac/signing`), so macOS keeps the Accessibility switch across
   rebuilds. Never go back to ad-hoc signing: its requirement is the code hash, and every rebuild turned
   the switch off. The installer clears the old switch only when the signing certificate changed.
-- `app/test.sh` runs the unit tests (update rules, config switches, the installer job). Run it before opening a PR.
+- `app/test.sh` runs the unit tests (update rules, config switches, the installer job) and the Luau tests for reading
+  mode's OmniWM module (needs `brew install luau`). Run it before opening a PR.
 - Test in the hidden Mac (`ssh mini hidden-mac <job> ...`), never on Hunter's own screen. The test
   helpers (key and mouse sender, TCC grant script) live in the session scratch folder, not in this repo.
   Never run `osascript` against System Events there: it hangs on a hidden permission prompt.

@@ -181,6 +181,19 @@ elif [[ $OLD_IS_OURS == 1 ]]; then
 else
   warn "Keeping your own $SHELL_LUAU (HyprMac's layout is in bar/shell.luau)"
 fi
+# Reading mode (Option+Shift+F) runs inside OmniWM: HyprMac's module, loaded by a marked block at the top of
+# init.luau. The rest of init.luau stays yours; the file is written only when the block changed (a write reloads it).
+OMNI_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm"
+INIT_LUAU="$OMNI_DIR/init.luau"
+mkdir -p "$OMNI_DIR/hyprmac"
+cp "$REPO/config/omniwm/reading-mode.luau" "$OMNI_DIR/hyprmac/reading-mode.luau"
+rest="$( [[ -f "$INIT_LUAU" ]] && awk '/^-- HyprMac: begin/{skip=1} !skip{print} /^-- HyprMac: end/{skip=0}' "$INIT_LUAU" || true)"
+init="$(printf '%s\n' '-- HyprMac: begin (reading mode; HyprMac'"'"'s install.sh keeps these lines, uninstall.sh removes them)' \
+  'require("./hyprmac/reading-mode").install(omniwm)' '-- HyprMac: end')"
+if [[ -n "$rest" ]]; then init="$init"$'\n'"$rest"; fi
+[[ -f "$INIT_LUAU" && "$(cat "$INIT_LUAU")" == "$init" ]] || printf '%s\n' "$init" > "$INIT_LUAU"
+# HyprMac used to keep reading mode in its own files; OmniWM's window marks hold it now.
+rm -f "$STATE_DIR/reading-mode" "$STATE_DIR/reading-mode-restore" "$STATE_DIR/reading-mode-restore.lock"
 "$BREW" list --formula libimobiledevice >/dev/null 2>&1 || "$BREW" install libimobiledevice >/dev/null
 mkdir -p "$SHARE_DIR"
 cp "$REPO/bar/device-batteries.py" "$SHARE_DIR/device-batteries.py"
