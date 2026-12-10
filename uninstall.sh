@@ -56,6 +56,15 @@ NOTIFY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/notifications
 CC_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm/shell/widgets/control-center"
 [[ -f "$CC_DIR/.hyprmac" ]] && rm -rf "$CC_DIR" && say "Gave Control Center back to OmniWM"
 rm -rf "$SHARE_DIR"
+# Reading mode's module and the block that loads it; the rest of init.luau is yours and stays.
+OMNI_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniwm"
+INIT_LUAU="$OMNI_DIR/init.luau"
+if [[ -f "$INIT_LUAU" ]] && grep -q '^-- HyprMac: begin' "$INIT_LUAU"; then
+  rest="$(awk '/^-- HyprMac: begin/{skip=1} !skip{print} /^-- HyprMac: end/{skip=0}' "$INIT_LUAU")"
+  if [[ -z "${rest//[[:space:]]/}" ]]; then rm -f "$INIT_LUAU"; else printf '%s\n' "$rest" > "$INIT_LUAU"; fi
+  say "Removed reading mode from OmniWM's init.luau"
+fi
+rm -rf "$OMNI_DIR/hyprmac"
 
 # Put back the OmniWM settings from before HyprMac changed them (OmniWM's own shortcuts were off).
 if [[ -f "$OMNI_SETTINGS.hyprmac-backup" ]]; then

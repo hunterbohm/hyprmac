@@ -217,24 +217,22 @@ enum Dispatchers {
             omniCommand(["move", d])
         case "workspace":
             workspace(arg)
-            ReadingWindows.restorePending()
         case "movetoworkspace", "movetoworkspacesilent":
             let follow = dispatcher == "movetoworkspace"
             let target = arg.split(separator: ",").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? arg
-            // Reading-mode windows on the two workspaces the move touches tile with company and float back alone. A
-            // scratchpad keeps the window on its workspace, so `special` never counts as a move.
-            ReadingWindows.afterMove(follow: follow) {
-                if target.lowercased().hasPrefix("special") {
-                    omniCommand(["scratchpad", "assign", scratchSlot(target)])
-                } else if let n = Int(target) {
-                    moveFocused(to: String(n), follow: follow)
-                } else if ["+1", "e+1", "r+1", "m+1"].contains(target) {
-                    moveFocused(to: "down", follow: follow)
-                } else if ["-1", "e-1", "r-1", "m-1"].contains(target) {
-                    moveFocused(to: "up", follow: follow)
-                } else {
-                    Log.write("\(dispatcher): unsupported target '\(target)'")
-                }
+            // Reading-mode windows on the two workspaces a move touches are tiled or floated back by HyprMac's OmniWM
+            // module as the move happens (`ReadingWindows`). A window sent to a scratchpad leaves reading mode.
+            if target.lowercased().hasPrefix("special") {
+                ReadingWindows.forgetFocused()
+                omniCommand(["scratchpad", "assign", scratchSlot(target)])
+            } else if let n = Int(target) {
+                moveFocused(to: String(n), follow: follow)
+            } else if ["+1", "e+1", "r+1", "m+1"].contains(target) {
+                moveFocused(to: "down", follow: follow)
+            } else if ["-1", "e-1", "r-1", "m-1"].contains(target) {
+                moveFocused(to: "up", follow: follow)
+            } else {
+                Log.write("\(dispatcher): unsupported target '\(target)'")
             }
         case "togglespecialworkspace":
             omniCommand(["scratchpad", "toggle", scratchSlot(arg)])
@@ -542,7 +540,13 @@ enum Dispatchers {
 
     /// Move the focused window to a workspace; with `follow`, go there with that window still focused,
     /// as Hyprland's movetoworkspace does (switching alone would focus the workspace's last window).
+    /// While any window is in reading mode, HyprMac's OmniWM module does the following, after it has tiled or floated
+    /// back the windows the move touched, so the workspace shows once, already laid out.
     private static func moveFocused(to workspace: String, follow: Bool) {
+        if follow, ReadingWindows.handFollowToModule() {
+            if !omniCommand(["move-to-workspace", workspace]) { ReadingWindows.dropFollow() }
+            return
+        }
         let id = follow ? focusedWindowID() : nil
         omniCommand(["move-to-workspace", workspace])
         guard follow else { return }
