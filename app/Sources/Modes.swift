@@ -159,9 +159,12 @@ enum Modes {
         guard let w = FocusedWindow.current() else { return }
         if w.floating {
             Dispatchers.omniwmctl(["window", "toggle-floating", w.id])
+            ReadingWindows.remove(w.id)
             return
         }
         let maxWidth = Double(arg.trimmingCharacters(in: .whitespaces)) ?? 1600
+        // Floated even when it can't be placed, so it is a reading-mode window either way.
+        defer { ReadingWindows.add(w.id) }
         _ = w.floatAndPlace { screen in
             let u = Screens.usableFrame(screen)
             let width = min(u.width * 0.68, CGFloat(maxWidth)).rounded()
@@ -290,5 +293,122 @@ enum Modes {
         }
         try? w.id.write(toFile: prompterState, atomically: true, encoding: .utf8)
         Dispatchers.notify?("Prompter on")
+    }
+}
+
+/// The windows reading mode floated. A workspace move that touches one (it moves, or a window moves to or from its
+/// workspace) puts it back in the tiling. Windows floated any other way (rules, dialogs, the prompter) are never
+/// listed, so they stay floating.
+enum ReadingWindows {
+    /// One window id per line.
+    static var stateFile: String { Paths.stateDir + "/reading-mode" }
+
+    /// One window as `omniwmctl query windows` reports it; `workspace` is the workspace's id.
+    struct Live: Equatable {
+        var id: String
+        var workspace: String
+        var floating: Bool
+        var scratchpad = false
+        var focused = false
+    }
+
+    typealias Omni = ([String]) -> Dispatchers.Result
+    static let omniwmctl: Omni = { Dispatchers.omniwmctl($0) }
+
+    static func load(_ path: String = stateFile) -> Set<String> {
+        guard let s = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
+        return Set(s.split(whereSeparator: \.isWhitespace).map(String.init).filter { $0.hasPrefix("ow_") })
+    }
+
+    static func save(_ ids: Set<String>, _ path: String = stateFile) {
+        if ids.isEmpty { try? FileManager.default.removeItem(atPath: path); return }
+        try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try? (ids.sorted().joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
+    static func add(_ id: String, _ path: String = stateFile) {
+        var ids = load(path)
+        if ids.insert(id).inserted { save(ids, path) }
+    }
+
+    static func remove(_ id: String, _ path: String = stateFile) {
+        var ids = load(path)
+        if ids.remove(id) != nil { save(ids, path) }
+    }
+
+    /// The listed windows still in reading mode: open, floating, and not sent to a scratchpad (OmniWM keeps a
+    /// scratchpad window floating on its old workspace; tiling it would pull it out of the scratchpad).
+    static func prune(_ ids: Set<String>, live: [Live]) -> Set<String> {
+        ids.intersection(live.filter { $0.floating && !$0.scratchpad }.map(\.id))
+    }
+
+    /// The reading-mode windows to tile after `moved` left workspace `source`, read after the move: the moved
+    /// window and those on the source or destination workspace. None when the window stayed on its workspace.
+    static func toTile(_ ids: Set<String>, live: [Live], moved: String, source: String) -> [String] {
+        guard let destination = live.first(where: { $0.id == moved })?.workspace, destination != source else { return [] }
+        let open = prune(ids, live: live)
+        return live.filter { open.contains($0.id) && ($0.id == moved || $0.workspace == source || $0.workspace == destination) }.map(\.id)
+    }
+
+    /// Windows from `omniwmctl query windows` (all of them, or those `selector` picks); nil when OmniWM didn't answer.
+    static func read(_ omni: Omni, _ selector: [String] = []) -> [Live]? {
+        let r = omni(["query", "windows"] + selector + ["--fields", "id,workspace,mode,is-focused,is-scratchpad", "--format", "json"])
+        guard r.ok, let data = r.output.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = (root["result"] as? [String: Any])?["payload"] as? [String: Any],
+              let list = payload["windows"] as? [[String: Any]] else { return nil }
+        return list.compactMap { w in
+            guard let id = w["id"] as? String, let ws = (w["workspace"] as? [String: Any])?["id"] as? String else { return nil }
+            return Live(id: id, workspace: ws, floating: w["mode"] as? String == "floating",
+                        scratchpad: w["isScratchpad"] as? Bool ?? false, focused: w["isFocused"] as? Bool ?? false)
+        }
+    }
+
+    /// Run `move` (a workspace move of the focused window), then tile the reading-mode windows it touched. Focus ends
+    /// where the move means it to: on the moved window when it `follow`s, on the source workspace when it is silent.
+    /// OmniWM hands focus on a moment after a move and a newly tiled window can take it, so when anything was tiled,
+    /// focus is checked until it rests there and steered back while it doesn't.
+    static func afterMove(follow: Bool, omni: Omni = omniwmctl, path: String = stateFile,
+                          pause: (useconds_t) -> Void = { usleep($0) }, _ move: () -> Void) {
+        let ids = load(path)
+        // No reading-mode window (the usual case): no extra queries.
+        guard !ids.isEmpty, let before = read(omni, ["--focused"])?.first else { return move() }
+        move()
+        guard let live = read(omni) else { return }
+        let tile = toTile(ids, live: live, moved: before.id, source: before.workspace)
+        for id in tile { _ = omni(["window", "toggle-floating", id]) }
+        let kept = prune(ids, live: live).subtracting(tile)
+        if kept != ids { save(kept, path) }
+        guard !tile.isEmpty else { return }
+        Log.write("reading mode: tiled \(tile.joined(separator: " ")) after a move")
+        if follow {
+            settle({ $0?.id == before.id }, target: before.id, omni: omni, pause: pause)
+        } else if let stay = live.first(where: { $0.focused && $0.workspace == before.workspace })
+                    ?? live.first(where: { $0.workspace == before.workspace && $0.id != before.id && !$0.scratchpad }) {
+            settle({ $0?.workspace == before.workspace }, target: stay.id, omni: omni, pause: pause)
+        }
+    }
+
+    /// Wait until two focus reads in a row satisfy `ok`, navigating to `target` after each that doesn't. Gives up
+    /// after about a second.
+    static func settle(_ ok: (Live?) -> Bool, target: String, omni: Omni, pause: (useconds_t) -> Void) {
+        var good = 0
+        for _ in 0..<10 {
+            if ok(read(omni, ["--focused"])?.first) {
+                good += 1
+                if good == 2 { return }
+            } else {
+                good = 0
+                _ = omni(["window", "navigate", target])
+            }
+            pause(100_000)
+        }
+    }
+
+    /// `togglefloating` on the focused window: it is no longer reading mode's to tile.
+    static func forgetFocused(omni: Omni = omniwmctl, path: String = stateFile) {
+        let ids = load(path)
+        guard !ids.isEmpty, let id = read(omni, ["--focused"])?.first?.id, ids.contains(id) else { return }
+        save(ids.subtracting([id]), path)
     }
 }
