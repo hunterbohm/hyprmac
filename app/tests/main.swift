@@ -463,6 +463,9 @@ expect(ReadingWindows.load(readingState) == ["ow_C"] && ReadingWindows.load(pend
 toggleOmni.focus("ow_none")
 ReadingWindows.forgetFocused(omni: toggleOmni.run, path: readingState)
 expect(ReadingWindows.load(readingState) == ["ow_C"], "reading mode: togglefloating on another window keeps the list")
+toggleOmni.focus("ow_C")
+ReadingWindows.forgetFocused(omni: toggleOmni.run, path: readingState)
+expect(ReadingWindows.load(readingState).isEmpty, "reading mode: togglefloating forgets a floating reading window")
 rc = readingCase(["ow_C"], [W(id: "ow_A", workspace: "ws1", floating: false), W(id: "ow_B", workspace: "ws1", floating: false, focused: true),
                             W(id: "ow_C", workspace: "ws3", floating: true)], follow: false) { $0.move(to: "ws2", follow: false, silentFocus: "ow_A") }
 expect(rc.omni.toggled.isEmpty && rc.omni.mode("ow_A") == "tiling", "reading mode: a forgotten window left alone stays tiled")
