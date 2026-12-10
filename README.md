@@ -96,7 +96,7 @@ CTRL is Control. You can also name a Mac key directly with `OPTION`, `COMMAND`, 
 | ⌥ Tab, ⌥ scroll | previous workspace, next or previous workspace |
 | ⌥ W | close the window |
 | ⌥ F | fullscreen |
-| ⌥ ⇧ F | reading mode: float the window as a centered column; again to tile it |
+| ⌥ ⇧ F | reading mode: float the window as a centered column; again to tile it. It tiles while another app shares its workspace and floats back when it is alone again |
 | ⌥ V | float or tile |
 | ⌥ / | flip the split |
 | ⌥ , | even out the sizes |

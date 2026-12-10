@@ -217,11 +217,12 @@ enum Dispatchers {
             omniCommand(["move", d])
         case "workspace":
             workspace(arg)
+            ReadingWindows.restorePending()
         case "movetoworkspace", "movetoworkspacesilent":
             let follow = dispatcher == "movetoworkspace"
             let target = arg.split(separator: ",").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? arg
-            // Reading-mode windows the move touches go back in the tiling. A scratchpad keeps the window on its
-            // workspace, so `special` never counts as a move.
+            // Reading-mode windows on the two workspaces the move touches tile with company and float back alone. A
+            // scratchpad keeps the window on its workspace, so `special` never counts as a move.
             ReadingWindows.afterMove(follow: follow) {
                 if target.lowercased().hasPrefix("special") {
                     omniCommand(["scratchpad", "assign", scratchSlot(target)])
