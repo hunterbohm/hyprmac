@@ -48,7 +48,7 @@ local function hyprmacFocus(ctx)
         end
     end
     local open = ctx.state.hyprmacFocusOpen == true
-    local status = if active then active.name elseif s.on then omniwm.l10n("On") else omniwm.l10n("Off")
+    local status = if active then active.name elseif s.on then "On" else "Off"
     local props = { gap = 8, center = false,
         ui.row{ w = INNER, gap = 8, hover = look.hover,
             onClick = function(owner)
@@ -77,7 +77,7 @@ local function hyprmacFocus(ctx)
                     look.glyph{ name = m.symbol, w = 13, h = 13, color = if on then "#FFFFFF" else "secondaryForeground" } },
                 look.text{ text = m.name, size = 13, grow = 1, weight = if on then "medium" else nil } }
             if on then
-                row[#row + 1] = look.text{ text = omniwm.l10n("On"), size = 12, color = "secondaryForeground" }
+                row[#row + 1] = look.text{ text = "On", size = 12, color = "secondaryForeground" }
             end
             props[#props + 1] = ui.row(row)
         end
