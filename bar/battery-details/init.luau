@@ -69,8 +69,8 @@ local function devices(ctx)
             if type(d) == "table" and type(d.level) == "number" and type(d.name) == "string" then
                 local age = if type(d.updated) == "number" then since(ctx, d.updated) else nil
                 list[#list + 1] = { name = d.name, symbol = SYMBOLS[d.kind] or "iphone", level = d.level,
-                    charging = d.charging == true, status = if d.full then omniwm.l10n("Fully charged")
-                        elseif d.charging then omniwm.l10n("Charging")
+                    charging = d.charging == true, status = if d.full then "Fully charged"
+                        elseif d.charging then "Charging"
                         elseif age then age
                         else nil }
             end
@@ -83,7 +83,7 @@ local function devices(ctx)
                 local parts = {}
                 if d.left then parts[#parts + 1] = "L " .. ctx.format.percent(d.left / 100) end
                 if d.right then parts[#parts + 1] = "R " .. ctx.format.percent(d.right / 100) end
-                if d.case then parts[#parts + 1] = omniwm.l10n("Case") .. " " .. ctx.format.percent(d.case / 100) end
+                if d.case then parts[#parts + 1] = "Case " .. ctx.format.percent(d.case / 100) end
                 local level = d.battery
                 if not level and (d.left or d.right) then
                     level = math.min(d.left or 100, d.right or 100)
@@ -127,14 +127,14 @@ function popout(ctx)
         return look.batteryPanel(ctx, m)
     end
     local width = look.width
-    local panel = { w = width + 28, look.heading(omniwm.l10n("Battery"), width), battery.content(ctx, nil, m) }
+    local panel = { w = width + 28, look.heading("Battery", width), battery.content(ctx, nil, m) }
     local list = devices(ctx)
     if #list > 0 then
         local group = { w = width }
         for _, d in list do
             group[#group + 1] = deviceRow(ctx, d, width)
         end
-        panel[#panel + 1] = look.heading(omniwm.l10n("Devices"), width)
+        panel[#panel + 1] = look.heading("Devices", width)
         panel[#panel + 1] = look.group(group)
     end
     local bt = ctx.data.bluetooth
