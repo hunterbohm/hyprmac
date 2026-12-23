@@ -1,6 +1,7 @@
 import AppKit
 
-// Hyprland dispatchers, carried out on macOS through OmniWM's command line (`omniwmctl`).
+// Hyprland dispatchers, carried out on macOS through OmniWM: over its socket (`OmniSocket`), or its command line
+// (`omniwmctl`) for what that doesn't cover.
 
 enum Dispatchers {
     static let known: Set<String> = [
@@ -18,7 +19,7 @@ enum Dispatchers {
     /// Shows a short message: a pill on screen in the agent, a printed line in the CLI.
     static var notify: ((String) -> Void)?
 
-    static let omniQueue = DispatchQueue(label: "hyprmac.omniwm")
+    static let omniQueue = DispatchQueue(label: "hyprmac.omniwm", qos: .userInteractive)
 
     static var omniwmctlPath: String? = {
         for p in ["/opt/homebrew/bin/omniwmctl", "/usr/local/bin/omniwmctl",
@@ -75,31 +76,38 @@ enum Dispatchers {
         guard started else { return Result(status: 126, output: "could not start omniwmctl") }
         let data = l.pipe.fileHandleForReading.readDataToEndOfFile()
         l.exited.wait()
-        let out = String(data: data, encoding: .utf8) ?? ""
-        // "ignored: no_change" (e.g. switching to the workspace you are on) is not a failure worth logging.
-        if p.terminationStatus != 0 && !quiet && !out.contains("ignored") {
-            Log.write("omniwmctl \(l.args.joined(separator: " ")) -> \(p.terminationStatus): \(out.prefix(300))")
-        }
-        return Result(status: p.terminationStatus, output: out)
+        let result = Result(status: p.terminationStatus, output: String(data: data, encoding: .utf8) ?? "")
+        logFailure(l.args, result, quiet: quiet)
+        return result
     }
 
-    /// Run omniwmctl synchronously (call from omniQueue or a CLI context).
+    private static func logFailure(_ args: [String], _ r: Result, quiet: Bool) {
+        // "ignored: no_change" (e.g. switching to the workspace you are on) is not a failure worth logging.
+        guard !r.ok, !quiet, !r.output.contains("ignored") else { return }
+        Log.write("omniwmctl \(args.joined(separator: " ")) -> \(r.status): \(r.output.prefix(300))")
+    }
+
+    /// Ask OmniWM for what `omniwmctl` does with these arguments, and wait for its answer (call from omniQueue or a CLI
+    /// context).
     @discardableResult
     static func omniwmctl(_ args: [String], quiet: Bool = false) -> Result {
         omniwmctlTogether([args], quiet: quiet)[0]
     }
 
-    /// Run several omniwmctl calls at the same time and return their results in order. All processes are
-    /// built first and started back to back, so the commands reach OmniWM within about a millisecond of each
-    /// other (and two queries cost one round trip, not two).
+    /// Several calls at the same time, results in order. Over the socket they arrive in one write. The ones left to
+    /// omniwmctl are built first and started back to back, so they reach OmniWM within about a millisecond of each other.
     @discardableResult
     static func omniwmctlTogether(_ calls: [[String]], quiet: Bool = false) -> [Result] {
-        let launches = calls.map(makeLaunch)
+        var results = OmniSocket.send(calls)
+        for (args, r) in zip(calls, results) { if let r { logFailure(args, r, quiet: quiet) } }
+        let left = calls.indices.filter { results[$0] == nil }
+        let launches = left.map { makeLaunch(calls[$0]) }
         let started = launches.map { l -> Bool in
             guard let p = l.process else { return false }
             do { try p.run(); return true } catch { Log.write("omniwmctl \(l.args.joined(separator: " ")): \(error)"); return false }
         }
-        return zip(launches, started).map { collect($0, started: $1, quiet: quiet) }
+        for (i, (launch, started)) in zip(left, zip(launches, started)) { results[i] = collect(launch, started: started, quiet: quiet) }
+        return results.map { $0! }
     }
 
     /// Try each command in turn until one succeeds; used where Dwindle and the scrolling layout differ.
@@ -471,9 +479,9 @@ enum Dispatchers {
         let isFirst = horizontal ? f.midY < p.frame.midY : f.midX < p.frame.midX
         let wantFirst = d == "left" || d == "down"
         let needsSwap = isFirst != wantFirst
-        // The two commands commute. Sent one after the other (a process start apart), OmniWM would start
-        // animating toward the half-done layout and then turn round: the windows visibly hop the wrong way.
-        // Started together, both are in before a frame is drawn.
+        // The two commands commute. Sent one after the other, OmniWM could start animating toward the half-done
+        // layout and then turn round: the windows visibly hop the wrong way. Sent together, both are in before a
+        // frame is drawn.
         let results = omniwmctlTogether([["command", "toggle-split"]] + (needsSwap ? [["command", "swap-split"]] : []))
         lastDwindleMove = Date()
         guard results.allSatisfy(\.ok) else { expectedFrames = nil; return }
