@@ -92,7 +92,7 @@ def main():
                 skipped.add(udid)
             elif read(udid):
                 done.add(udid)
-        if (done and not waiting - done - skipped) or time.time() >= deadline:
+        if done and not waiting or time.time() >= deadline:
             break
         time.sleep(1)
 
