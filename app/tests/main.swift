@@ -328,6 +328,22 @@ expect(fm.names == ["hyprmac-reading:900:ow_B"], "reading mode: togglefloating o
 fm = FakeMarks(); ReadingWindows.forgetFocused(omni: fm.run)
 expect(fm.calls == [["window", "mark", "list", "--json"]], "reading mode: with nothing in reading mode, togglefloating asks nothing more")
 
+// movewindow on Dwindle: frames from OmniWM's tree
+func split(_ orientation: String, _ ratio: Double) -> [String: Any] { ["kind": "split", "orientation": orientation, "ratio": ratio] }
+func leaf(_ members: String...) -> [String: Any] { ["kind": "leaf", "members": members, "active": 1] }
+let three = [split("horizontal", 1.2), leaf("ow_A"), split("vertical", 1), leaf("ow_B"), leaf("ow_C")]
+expect(DwindleTree.frames(nodes: three, visible: ["ow_A", "ow_B", "ow_C"]) == [
+    "ow_A": CGRect(x: 0, y: 0, width: 6000, height: 10000),
+    "ow_B": CGRect(x: 6000, y: 0, width: 4000, height: 5000),
+    "ow_C": CGRect(x: 6000, y: 5000, width: 4000, height: 5000),
+], "dwindle tree: the first child is left or lower, and a ratio of 1 is even")
+expect(DwindleTree.frames(nodes: three, visible: ["ow_A", "ow_C"])?["ow_C"] == CGRect(x: 6000, y: 0, width: 4000, height: 10000),
+       "dwindle tree: a hidden window takes no room")
+expect(DwindleTree.frames(nodes: [leaf("ow_A", "ow_B")], visible: ["ow_B"]) == ["ow_B": CGRect(x: 0, y: 0, width: 10000, height: 10000)],
+       "dwindle tree: a tab group is one tile")
+expect(DwindleTree.frames(nodes: three, visible: ["ow_A", "ow_D"]) == nil, "dwindle tree: a window that isn't in the tree yet means no frames")
+expect(DwindleTree.frames(nodes: Array(three.dropLast()), visible: ["ow_A", "ow_B"]) == nil, "dwindle tree: a tree cut short means no frames")
+
 // movetoworkspace: the module follows the moved window only while something is in reading mode
 fm = FakeMarks()
 expect(!ReadingWindows.handFollowToModule(omni: fm.run) && fm.marks.isEmpty, "reading mode: nothing in reading mode, HyprMac follows the move itself")

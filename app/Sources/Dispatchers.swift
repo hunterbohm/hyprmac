@@ -177,15 +177,7 @@ enum Dispatchers {
         }
     }
 
-    /// Dispatchers that leave every window where it is, so a predicted layout survives them.
-    private static let keepsGeometry: Set<String> = ["movewindow", "swapwindow", "movefocus", "workspace", "focusapp",
-                                                    "focuscurrentorlast", "focusurgentorlast", "cyclenext", "changegroupactive",
-                                                    "dpms", "sendshortcut"]
-
     private static func runOmni(_ dispatcher: String, _ arg: String) {
-        // Anything else may rearrange the tiles (togglesplit, resize, a window closing...), so frames predicted
-        // from the last move would be wrong: forget them and let the next move settle.
-        if !keepsGeometry.contains(dispatcher) { expectedFrames = nil }
         switch dispatcher {
         case "killactive", "closewindow":
             omniCommand(["close-focused-window"])
@@ -309,16 +301,16 @@ enum Dispatchers {
     // MARK: movewindow on a dwindle workspace
 
     /// One tiled window as `omniwmctl query windows` reports it (Cocoa coordinates: larger y is higher).
-    /// `frame` is live, so it is mid-flight while the window animates; `id` and `focused` are always current.
     private struct Tile {
         var id: String
+        /// From the Dwindle tree (`DwindleTree.frames`); live, so mid-flight while the window animates, when there is no tree.
         var frame: CGRect
         var focused: Bool
+        var fullscreen: Bool
     }
 
     /// The focused workspace as OmniWM reports it right now.
     private struct WorkspaceRead {
-        var number: Int
         var layout: String
         var tiles: [Tile]
     }
@@ -338,95 +330,53 @@ enum Dispatchers {
                   let x = (f["x"] as? NSNumber)?.doubleValue, let y = (f["y"] as? NSNumber)?.doubleValue,
                   let width = (f["width"] as? NSNumber)?.doubleValue, let height = (f["height"] as? NSNumber)?.doubleValue
             else { return nil }
-            return Tile(id: id, frame: CGRect(x: x, y: y, width: width, height: height), focused: w["isFocused"] as? Bool ?? false)
+            return Tile(id: id, frame: CGRect(x: x, y: y, width: width, height: height), focused: w["isFocused"] as? Bool ?? false,
+                        fullscreen: w["isFullscreen"] as? Bool ?? false)
         }
     }
 
-    /// The focused workspace's layout and tiles. The two queries run at the same time: one round trip, not two.
+    /// The focused workspace's layout and tiles. The queries run at the same time: one round trip, not three.
     /// `windows --visible` covers every visible workspace (one per screen); the focused workspace's id picks its own.
-    private static func readFocusedWorkspace() -> WorkspaceRead? {
-        let fields = ["--fields", "id,workspace,frame,mode,is-focused"]
+    private static func readFocusedWorkspace(retries: Int = 4) -> WorkspaceRead? {
+        let fields = ["--fields", "id,workspace,frame,mode,is-focused,is-fullscreen"]
         let r = omniwmctlTogether([["query", "workspaces", "--visible", "--format", "json"],
-                                   ["query", "windows", "--visible"] + fields + ["--format", "json"]], quiet: true)
+                                   ["query", "windows", "--visible"] + fields + ["--format", "json"],
+                                   ["query", "dwindle-tree", "--format", "json"]], quiet: true)
         guard let spaces = payload(r[0])?["workspaces"] as? [[String: Any]],
               let ws = spaces.first(where: { $0["isFocused"] as? Bool == true }),
-              let wsID = ws["id"] as? String, let layout = ws["layout"] as? String, let n = ws["number"] as? Int,
+              let wsID = ws["id"] as? String, let layout = ws["layout"] as? String,
               let windows = payload(r[1])?["windows"] as? [[String: Any]] else { return nil }
-        let mine = windows.filter { ($0["workspace"] as? [String: Any])?["id"] as? String == wsID }
-        return WorkspaceRead(number: n, layout: layout, tiles: tiles(from: mine))
-    }
-
-    private static func tiles(workspace: Int) -> [Tile] {
-        guard let list = payload(omniwmctl(["query", "windows", "--workspace", String(workspace), "--visible", "--format", "json"], quiet: true))?["windows"] as? [[String: Any]] else { return [] }
-        return tiles(from: list)
-    }
-
-    private static func same(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 2) -> Bool {
-        abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
-            && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
-    }
-
-    // State below is touched only on omniQueue.
-
-    /// When our last move command went out.
-    private static var lastDwindleMove = Date.distantPast
-    /// Where each tile of the workspace ends up once the last move has finished animating (window id -> frame);
-    /// nil when we couldn't tell.
-    private static var expectedFrames: [String: CGRect]?
-    /// OmniWM's animations are over well within this; frames read later than this are final.
-    private static let animationWindow: TimeInterval = 1.2
-
-    /// OmniWM's frames are live, so a window still animating from the last key press reports mid-flight
-    /// numbers. Wait until it has had 150 ms to start and two polls in a row agree.
-    private static func settledTiles(workspace: Int, limit: TimeInterval = 1.2) -> [Tile] {
-        let sinceMove = Date().timeIntervalSince(lastDwindleMove)
-        // Nothing of ours hasn't started yet (it starts ~50 ms after the command).
-        if sinceMove < 0.15 { Thread.sleep(forTimeInterval: 0.15 - sinceMove) }
-        let begin = Date()
-        var last = tiles(workspace: workspace)
-        while Date().timeIntervalSince(begin) < limit {
-            Thread.sleep(forTimeInterval: 0.03)
-            let now = tiles(workspace: workspace)
-            if now.count == last.count && zip(now, last).allSatisfy({ $0.id == $1.id && same($0.frame, $1.frame, tolerance: 0.5) }) { return now }
-            last = now
+        var tiles = tiles(from: windows.filter { ($0["workspace"] as? [String: Any])?["id"] as? String == wsID })
+        let answer = payload(r[2])
+        // OmniWM answers for the screen it takes commands on; that can be another one than the focused window's.
+        let sameScreen = ((answer?["workspace"] as? [String: Any])?["id"] as? String ?? wsID) == wsID
+        guard layout == "dwindle", sameScreen else { return WorkspaceRead(layout: layout, tiles: tiles) }
+        if let nodes = (answer?["tree"] as? [String: Any])?["nodes"] as? [[String: Any]],
+           let frames = DwindleTree.frames(nodes: nodes, visible: Set(tiles.map(\.id))) {
+            for i in tiles.indices { tiles[i].frame = frames[tiles[i].id]! }
+        } else if retries > 0 {
+            // A window just opened or closed: OmniWM has no tree, or an older one, until it has laid the workspace out.
+            // After the last try the live frames have to do; by then the last move's animation (200 ms) is over too.
+            usleep(50_000)
+            return readFocusedWorkspace(retries: retries - 1)
         }
-        return last
+        return WorkspaceRead(layout: layout, tiles: tiles)
     }
 
-    /// The layout the next move should be decided from, without waiting for the last animation when we can
-    /// say where it ends. Window ids and the focused flag come fresh from `read`; the frames come from what
-    /// the last move was expected to produce, as long as the same windows are still on the workspace.
-    private static func layoutToDecideFrom(_ read: WorkspaceRead) -> [Tile] {
-        guard Date().timeIntervalSince(lastDwindleMove) <= animationWindow else {
-            expectedFrames = nil
-            return read.tiles   // not animating any more: the live frames are the final ones
-        }
-        if let expected = expectedFrames {
-            if expected.count == read.tiles.count, read.tiles.allSatisfy({ expected[$0.id] != nil }) {
-                return read.tiles.map { Tile(id: $0.id, frame: expected[$0.id]!, focused: $0.focused) }
-            }
-            if read.tiles.allSatisfy({ expected[$0.id] == nil }) {
-                expectedFrames = nil
-                return read.tiles   // the last move was on another workspace
-            }
-        }
-        return settledTiles(workspace: read.number)
-    }
-
-    /// AeroSpace-style `move` for Dwindle, decided from the (expected) settled layout and sent without waiting on
-    /// the animation. If a tile is next to the window in that direction, `move-column` swaps with it. If not,
+    /// AeroSpace-style `move` for Dwindle, decided from its tree, so without waiting for the last move's
+    /// animation. If a tile is next to the window in that direction, `move-column` swaps with it. If not,
     /// and the window's partner sits across the other axis (two windows side by side and J pressed), flip
     /// the split so the window lands below/above/left/right of the partner, plus `swap-split` when it would
     /// land on the wrong side. A window already at the edge of its row stays put.
     /// (`move` can't be used here: in Dwindle it joins the neighbor's tab group instead of swapping.)
     private static func moveDwindleWindow(_ d: String, read: WorkspaceRead) {
-        let now = layoutToDecideFrom(read)
-        guard let focus = now.first(where: { $0.focused }) else {
-            if omniCommand(["move-column", d]) { lastDwindleMove = Date(); expectedFrames = nil }
+        guard let focus = read.tiles.first(where: { $0.focused }) else {
+            omniCommand(["move-column", d])
             return
         }
+        guard !focus.fullscreen else { return }   // it fills the workspace: no tile is next to it
         let f = focus.frame
-        let others = now.filter { !$0.focused }
+        let others = read.tiles.filter { !$0.focused }
         let tol: CGFloat = 8
         let horizontal = d == "left" || d == "right"
 
@@ -440,19 +390,8 @@ enum Dispatchers {
             default: return t.frame.maxY <= f.minY + tol && overlap(t.frame.minX...t.frame.maxX, f.minX...f.maxX)
             }
         }
-        var frames = Dictionary(uniqueKeysWithValues: now.map { ($0.id, $0.frame) })
-
         if !neighbors.isEmpty {
-            guard omniCommand(["move-column", d]) else { return }
-            lastDwindleMove = Date()
-            // A swap trades the two frames. With several tiles that way we can't tell which one `move-column` took.
-            if neighbors.count == 1, let n = neighbors.first {
-                frames[focus.id] = n.frame
-                frames[n.id] = f
-                expectedFrames = frames
-            } else {
-                expectedFrames = nil
-            }
+            omniCommand(["move-column", d])
             return
         }
 
@@ -474,33 +413,7 @@ enum Dispatchers {
         // The two commands commute. Sent one after the other (a process start apart), OmniWM would start
         // animating toward the half-done layout and then turn round: the windows visibly hop the wrong way.
         // Started together, both are in before a frame is drawn.
-        let results = omniwmctlTogether([["command", "toggle-split"]] + (needsSwap ? [["command", "swap-split"]] : []))
-        lastDwindleMove = Date()
-        guard results.allSatisfy(\.ok) else { expectedFrames = nil; return }
-
-        let (first, second) = isFirst ? (focus, p) : (p, focus)
-        let (firstFrame, secondFrame) = flipped(first: first.frame, second: second.frame, toSideBySide: horizontal)
-        frames[first.id] = needsSwap ? secondFrame : firstFrame
-        frames[second.id] = needsSwap ? firstFrame : secondFrame
-        expectedFrames = frames
-    }
-
-    /// Where a pair of sibling tiles goes when their split flips: the pair's union rect is split along the other
-    /// axis, keeping the gap between them and the first tile's share. The first child (left or lower) stays first.
-    private static func flipped(first: CGRect, second: CGRect, toSideBySide: Bool) -> (CGRect, CGRect) {
-        let u = first.union(second)
-        if toSideBySide {
-            let gap = max(0, u.height - first.height - second.height)
-            let room = u.width - gap
-            let w = room * first.height / (first.height + second.height)
-            return (CGRect(x: u.minX, y: u.minY, width: w, height: u.height),
-                    CGRect(x: u.minX + w + gap, y: u.minY, width: room - w, height: u.height))
-        }
-        let gap = max(0, u.width - first.width - second.width)
-        let room = u.height - gap
-        let h = room * first.width / (first.width + second.width)
-        return (CGRect(x: u.minX, y: u.minY, width: u.width, height: h),
-                CGRect(x: u.minX, y: u.minY + h + gap, width: u.width, height: room - h))
+        omniwmctlTogether([["command", "toggle-split"]] + (needsSwap ? [["command", "swap-split"]] : []))
     }
 
     private static func workspace(_ arg: String) {
