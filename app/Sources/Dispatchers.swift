@@ -574,13 +574,14 @@ enum Dispatchers {
     /// When the closed window was its app's last (Finder, say), macOS leaves that app active with nothing
     /// focused. Hyprland moves focus to the next window on the workspace; do the same.
     private static func refocusAfterClose(_ closing: String?) {
-        for look in 1...30 {
+        let start = Date()
+        while Date().timeIntervalSince(start) < 0.6 {   // by the clock: with OmniWM hung, each look takes 5 s
             usleep(20_000)
             switch focusedWindowID() {
             case nil: continue
             // OmniWM goes on naming the closed window for about 150 ms, and the next key would act on it. One that stays
             // longer is still open (asking to save, say).
-            case closing where look < 15: continue
+            case closing where Date().timeIntervalSince(start) < 0.3: continue
             default: return
             }
         }
