@@ -263,6 +263,18 @@ if let f = try? SettingsFile(settingsText) {
            "workspaces: a new workspace gets the rule's monitor and layout")
 }
 
+// A dispatcher that waits on omniQueue gives way to the next key press
+var gaveWay: [Bool] = []
+Dispatchers.enqueue { gaveWay.append(Dispatchers.keyPressed(within: 0.02)) }
+Dispatchers.omniQueue.sync {}
+Dispatchers.enqueue { gaveWay.append(Dispatchers.keyPressed(within: 30)) }
+usleep(50_000)   // the press above is waiting by now
+let pressed = Date()
+Dispatchers.enqueue { gaveWay.append(Dispatchers.keyPressed(within: 0.02)) }
+Dispatchers.omniQueue.sync {}
+expect(gaveWay == [false, true, false] && Date().timeIntervalSince(pressed) < 5,
+       "key queue: a dispatcher that waits stops as soon as another key is pressed, and not before")
+
 // Reading mode: HyprMac's side is OmniWM marks (the tiling and floating back are tested in reading-mode.luau)
 /// OmniWM's marks as `ReadingWindows` sees them: `window mark list/set/remove` (set marks the focused window, and a name
 /// another window has is refused), `window toggle-floating` and `query windows --focused`.
