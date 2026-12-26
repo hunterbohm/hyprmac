@@ -335,30 +335,45 @@ enum Dispatchers {
         }
     }
 
+    /// OmniWM gave no usable tree: it isn't asked for one again before this.
+    private static var noTreeUntil = Date.distantPast
+    /// When our last move went out. OmniWM animates for 200 ms, so live frames are final 250 ms after it.
+    private static var lastMove = Date.distantPast
+
     /// The focused workspace's layout and tiles. The queries run at the same time: one round trip, not three.
     /// `windows --visible` covers every visible workspace (one per screen); the focused workspace's id picks its own.
     private static func readFocusedWorkspace(retries: Int = 4) -> WorkspaceRead? {
         let fields = ["--fields", "id,workspace,frame,mode,is-focused,is-fullscreen"]
         let r = omniwmctlTogether([["query", "workspaces", "--visible", "--format", "json"],
-                                   ["query", "windows", "--visible"] + fields + ["--format", "json"],
-                                   ["query", "dwindle-tree", "--format", "json"]], quiet: true)
+                                   ["query", "windows", "--visible"] + fields + ["--format", "json"]]
+                                  + (Date() < noTreeUntil ? [] : [["query", "dwindle-tree", "--format", "json"]]), quiet: true)
         guard let spaces = payload(r[0])?["workspaces"] as? [[String: Any]],
               let ws = spaces.first(where: { $0["isFocused"] as? Bool == true }),
               let wsID = ws["id"] as? String, let layout = ws["layout"] as? String,
               let windows = payload(r[1])?["windows"] as? [[String: Any]] else { return nil }
         var tiles = tiles(from: windows.filter { ($0["workspace"] as? [String: Any])?["id"] as? String == wsID })
-        let answer = payload(r[2])
-        // OmniWM answers for the screen it takes commands on; that can be another one than the focused window's.
-        let sameScreen = ((answer?["workspace"] as? [String: Any])?["id"] as? String ?? wsID) == wsID
-        guard layout == "dwindle", sameScreen else { return WorkspaceRead(layout: layout, tiles: tiles) }
-        if let nodes = (answer?["tree"] as? [String: Any])?["nodes"] as? [[String: Any]],
-           let frames = DwindleTree.frames(nodes: nodes, visible: Set(tiles.map(\.id))) {
-            for i in tiles.indices { tiles[i].frame = frames[tiles[i].id]! }
-        } else if retries > 0 {
-            // A window just opened or closed: OmniWM has no tree, or an older one, until it has laid the workspace out.
-            // After the last try the live frames have to do; by then the last move's animation (200 ms) is over too.
-            usleep(50_000)
-            return readFocusedWorkspace(retries: retries - 1)
+        guard layout == "dwindle" else { return WorkspaceRead(layout: layout, tiles: tiles) }
+        if r.count > 2 {
+            let answer = payload(r[2])
+            // OmniWM answers for the screen it takes commands on; that can be another one than the focused window's.
+            let sameScreen = ((answer?["workspace"] as? [String: Any])?["id"] as? String ?? wsID) == wsID
+            if sameScreen, let nodes = (answer?["tree"] as? [String: Any])?["nodes"] as? [[String: Any]],
+               let frames = DwindleTree.frames(nodes: nodes, visible: Set(tiles.map(\.id))) {
+                for i in tiles.indices { tiles[i].frame = frames[tiles[i].id]! }
+                return WorkspaceRead(layout: layout, tiles: tiles)
+            }
+            if sameScreen, r[2].ok, retries > 0 {
+                // A window just opened or closed: OmniWM has no tree, or an older one, until it has laid the workspace out.
+                usleep(50_000)
+                return readFocusedWorkspace(retries: retries - 1)
+            }
+            if sameScreen { noTreeUntil = Date(timeIntervalSinceNow: 60) }
+        }
+        // The live frames have to do, once the last move's animation is over.
+        let moving = lastMove.timeIntervalSinceNow + 0.25
+        if moving > 0 {
+            Thread.sleep(forTimeInterval: moving)
+            return readFocusedWorkspace(retries: 0)
         }
         return WorkspaceRead(layout: layout, tiles: tiles)
     }
@@ -370,6 +385,7 @@ enum Dispatchers {
     /// land on the wrong side. A window already at the edge of its row stays put.
     /// (`move` can't be used here: in Dwindle it joins the neighbor's tab group instead of swapping.)
     private static func moveDwindleWindow(_ d: String, read: WorkspaceRead) {
+        defer { lastMove = Date() }
         guard let focus = read.tiles.first(where: { $0.focused }) else {
             omniCommand(["move-column", d])
             return
