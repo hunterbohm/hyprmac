@@ -588,6 +588,7 @@ enum Dispatchers {
         for look in 1...6 {
             if focusedWindowID() != nil { return }
             if look == 6 { break }
+            guard let closing else { usleep(100_000); continue }   // unknown when the close ran first: wait it out
             if keyPressed(within: 0.1) { passOver = closing; break }
         }
         let ws = omniwmctl(["query", "workspaces", "--current", "--fields", "id", "--format", "json"])
