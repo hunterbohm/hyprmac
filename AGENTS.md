@@ -24,6 +24,10 @@ dispatcher through OmniWM's IPC socket (`omniwmctl` for the rest). It also write
 - Test in the hidden Mac (`ssh mini hidden-mac <job> ...`), never on Hunter's own screen. The test
   helpers (key and mouse sender, TCC grant script) live in the session scratch folder, not in this repo.
   Never run `osascript` against System Events there: it hangs on a hidden permission prompt.
+- Bar widgets (`bar/`) run inside the OmniWM installed on the Mac, and its updates remove calls. When you change
+  one, compare every `omniwm.*` call in that file, old ones too, with that Mac's
+  `~/.config/omniwm/shell/omniwm.d.luau`, and replace any it doesn't list: one missing call keeps the whole panel
+  from opening.
 - OmniWM's `settings.luau` uses a strict schema (types in OmniWM.app's `omniwm-config.d.luau`). Only set keys
   that exist there, and keep
   its own hotkeys off (`hotkeysEnabled = false`) so the two don't fight over keys.
