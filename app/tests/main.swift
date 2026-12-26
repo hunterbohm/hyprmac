@@ -348,5 +348,132 @@ let moduleSource = (try? String(contentsOfFile: URL(fileURLWithPath: #filePath).
 expect(moduleSource.contains(ReadingWindows.prefix) && moduleSource.contains(ReadingWindows.followMark),
        "reading mode: the OmniWM module uses the mark names HyprMac sets")
 
+// OmniWM's socket. The payloads are what omniwmctl 0.9.6 sends for the same arguments.
+let wire: [(String, String, String)] = [
+    ("command switch-workspace 3", "command", #"{"arguments":{"workspaceNumber":3},"name":"switch-workspace"}"#),
+    ("command switch-workspace prev", "command", #"{"name":"switch-workspace-previous"}"#),
+    ("command move-to-workspace down", "command", #"{"name":"move-to-workspace-down"}"#),
+    ("command focus left", "command", #"{"arguments":{"direction":"left"},"name":"focus"}"#),
+    ("command focus-monitor prev", "command", #"{"name":"focus-monitor-previous"}"#),
+    ("command scratchpad toggle 1", "command", #"{"arguments":{"scratchpadIndex":1},"name":"scratchpad-toggle"}"#),
+    ("command resize horizontal grow", "command", #"{"arguments":{"axis":"horizontal","operation":"grow"},"name":"resize"}"#),
+    ("command toggle-split", "command", #"{"name":"toggle-split"}"#),
+    ("window navigate ow_abc", "window", #"{"name":"navigate","windowId":"ow_abc"}"#),
+    ("window mark list --json", "window-mark", #"{"name":"list"}"#),
+    ("window mark set hyprmac-follow", "window-mark", #"{"mark":"hyprmac-follow","name":"set"}"#),
+    ("query windows --visible --fields id,is-focused --format json", "query",
+     #"{"fields":["id","is-focused"],"name":"windows","selectors":{"visible":true}}"#),
+    ("query windows --bundle-id com.x.y --format json", "query", #"{"fields":[],"name":"windows","selectors":{"bundleId":"com.x.y"}}"#),
+]
+for (args, kind, payload) in wire {
+    let r = OmniSocket.translate(args.components(separatedBy: " "))
+    let json = r.flatMap { try? JSONSerialization.data(withJSONObject: $0.payload, options: .sortedKeys) }.map { String(decoding: $0, as: UTF8.self) }
+    expect(r?.kind == kind && json == payload, "socket: \(args)")
+}
+for args in ["command set-container-primary-span +10%", "query windows --sort mru --format json", "query windows", "shell set a b", "ping"] {
+    expect(OmniSocket.translate(args.components(separatedBy: " ")) == nil, "socket: \(args) is left to omniwmctl")
+}
+
+/// A stand-in OmniWM: answers each request line with `answer`, or hangs up when that is nil.
+final class FakeOmni {
+    static let path = NSTemporaryDirectory() + "hm-\(getpid()).sock"
+    private let lock = NSLock()
+    private var log: [[[String: Any]]] = []
+    var answer: ([String: Any]) -> [String: Any]? = { _ in ["ok": true, "status": "executed"] }
+    /// The requests received, by connection.
+    var connections: [[[String: Any]]] { lock.withLock { defer { log = [] }; return log } }
+
+    init() {
+        var a = sockaddr_un(); a.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &a.sun_path) { $0.copyBytes(from: Array(FakeOmni.path.utf8)) }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        unlink(FakeOmni.path)
+        _ = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        listen(fd, 8)
+        Thread.detachNewThread { [self] in while true { serve(accept(fd, nil, nil)) } }
+    }
+
+    private func serve(_ fd: Int32) {
+        defer { close(fd) }
+        lock.withLock { log.append([]) }
+        guard let file = fdopen(dup(fd), "r") else { return }
+        defer { fclose(file) }
+        while let raw = fgetln(file, &length) {
+            let request = try! JSONSerialization.jsonObject(with: Data(bytes: raw, count: length)) as! [String: Any]
+            lock.withLock { log[log.count - 1].append(request) }
+            guard var reply = answer(request) else { return }
+            reply["id"] = request["id"]
+            let line = try! JSONSerialization.data(withJSONObject: reply) + [0x0A]
+            _ = line.withUnsafeBytes { write(fd, $0.baseAddress, line.count) }
+        }
+    }
+    private var length = 0
+}
+let omni = FakeOmni()
+setenv("OMNIWM_SOCKET", FakeOmni.path, 1)
+// Stands in for omniwmctl: notes that it ran, and succeeds.
+let ctl = NSTemporaryDirectory() + "hm-\(getpid())-ctl", ctlRan = ctl + ".ran"
+try! "#!/bin/sh\necho \"$@\" >> '\(ctlRan)'\n".write(toFile: ctl, atomically: true, encoding: .utf8)
+chmod(ctl, 0o755)
+Dispatchers.omniwmctlPath = ctl
+func ctlCalls() -> [String] {
+    defer { try? FileManager.default.removeItem(atPath: ctlRan) }
+    return ((try? String(contentsOfFile: ctlRan, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+}
+let split = ["command", "toggle-split"], swap = ["command", "swap-split"]
+
+var both = Dispatchers.omniwmctlTogether([split, swap])
+expect(both.map(\.ok) == [true, true] && omni.connections.map(\.count) == [2] && ctlCalls().isEmpty,
+       "socket: calls made together share one connection, and no omniwmctl starts")
+
+omni.answer = { r in (r["payload"] as? [String: Any])?["name"] as? String == "swap-split"
+    ? ["ok": false, "status": "error", "code": "layout_mismatch"] : ["ok": true, "status": "executed"] }
+both = Dispatchers.omniwmctlTogether([split, swap], quiet: true)
+expect(both.map(\.ok) == [true, false] && both[1].output.contains("layout_mismatch") && ctlCalls().isEmpty,
+       "socket: each answer goes to its own call, and a command OmniWM turned down is not tried again")
+expect(Dispatchers.omniCommand(["swap-split"], ["toggle-split"]), "socket: a layout mismatch still tries the other layout's command")
+_ = omni.connections
+
+omni.answer = { r in r["version"] as? Int == 26 ? ["ok": true, "status": "executed", "version": 26]
+    : ["ok": false, "status": "error", "code": "protocol_mismatch", "version": 26] }
+expect(Dispatchers.omniwmctl(split).ok && omni.connections.count == 2 && ctlCalls().isEmpty, "socket: a newer OmniWM's protocol version is picked up")
+expect(Dispatchers.omniwmctl(split).ok && omni.connections.count == 1, "socket: and remembered")
+
+omni.answer = { r in (r["payload"] as? [String: Any])?["name"] as? String == "swap-split" ? nil
+    : r["version"] as? Int == 27 ? ["ok": true, "status": "executed", "version": 27]
+    : ["ok": false, "status": "error", "code": "protocol_mismatch", "version": 27] }
+both = Dispatchers.omniwmctlTogether([split, swap], quiet: true)
+let swaps = omni.connections.joined().filter { ($0["payload"] as? [String: Any])?["name"] as? String == "swap-split" }
+expect(both.map(\.ok) == [true, false] && swaps.count == 1 && ctlCalls().isEmpty,
+       "socket: a new version resends only the calls OmniWM refused, not one it left unanswered")
+
+omni.answer = { r in r["kind"] as? String == "query"
+    ? ["ok": true, "version": 27, "result": ["payload": ["windows": [["id": "ow_1"]]]]] : ["ok": true, "status": "executed", "version": 27] }
+Dispatchers.run("movetoworkspace", "3", sync: true)
+expect(omni.connections.last?.compactMap { ($0["payload"] as? [String: Any])?["name"] as? String } == ["move-to-workspace", "navigate"] && ctlCalls().isEmpty,
+       "socket: moving a window and following it go out in one write")
+
+var looks = 0
+omni.answer = { r in
+    guard r["kind"] as? String == "query" else { return ["ok": true, "status": "executed", "version": 27] }
+    looks += 1
+    return ["ok": true, "version": 27, "result": ["payload": ["windows": [["id": looks < 4 ? "ow_1" : "ow_2"]]]]]
+}
+Dispatchers.run("killactive", "", sync: true)
+expect(looks == 4, "close: the next key waits until OmniWM stops naming the closed window")
+
+omni.answer = { _ in ["ok": false, "status": "error", "code": "invalid_arguments"] }
+expect(Dispatchers.omniwmctl(split).ok && ctlCalls() == ["command toggle-split"], "socket: a request OmniWM can't read goes to omniwmctl")
+
+omni.answer = { _ in nil }
+expect(!Dispatchers.omniwmctl(split, quiet: true).ok && ctlCalls().isEmpty, "socket: a command that may have run is never sent twice")
+
+expect(Dispatchers.omniwmctl(["ping"]).ok && ctlCalls() == ["ping"], "socket: anything else runs omniwmctl")
+unlink(FakeOmni.path)
+expect(Dispatchers.omniwmctl(split).ok && ctlCalls() == ["command toggle-split"], "socket: with no socket, omniwmctl runs")
+Dispatchers.run("movetoworkspace", "3", sync: true)
+expect(ctlCalls().suffix(2) == ["command move-to-workspace 3", "command switch-workspace 3"], "socket: and a move still comes before its follow")
+unlink(ctl)
+
 print(failures == 0 ? "all passed" : "\(failures) failed")
 exit(failures == 0 ? 0 : 1)
