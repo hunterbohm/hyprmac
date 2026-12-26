@@ -166,14 +166,37 @@ enum Dispatchers {
             if cmd.hasPrefix("["), let close = cmd.firstIndex(of: "]") { cmd = String(cmd[cmd.index(after: close)...]).trimmingCharacters(in: .whitespaces) }
             // Off the caller's thread (the key tap's): starting a process takes a millisecond or two, and
             // running in order with the omniwmctl dispatchers keeps presses in the order they were made.
-            if sync { exec(cmd) } else { omniQueue.async { exec(cmd) } }
+            if sync { exec(cmd) } else { enqueue { exec(cmd) } }
         case "submap":
             submapHandler?(arg.lowercased() == "reset" ? "" : arg)
         case "reload":
             reload?()
         default:
             if sync { omniQueue.sync { runOmni(dispatcher, arg) } }
-            else { omniQueue.async { runOmni(dispatcher, arg) } }
+            else { enqueue { runOmni(dispatcher, arg) } }
+        }
+    }
+
+    // Closing a window waits for the next focus and holds omniQueue meanwhile, so it waits with `keyPressed` and gives way
+    // to the next key.
+    private static let presses = NSCondition()
+    /// Key presses on omniQueue that haven't started yet.
+    private static var waiting = 0
+
+    static func enqueue(_ body: @escaping () -> Void) {
+        presses.withLock { waiting += 1; presses.signal() }
+        omniQueue.async {
+            presses.withLock { waiting -= 1 }
+            body()
+        }
+    }
+
+    /// Waits on omniQueue, and returns true as soon as another key press is waiting for the queue.
+    static func keyPressed(within seconds: TimeInterval) -> Bool {
+        let end = Date(timeIntervalSinceNow: seconds)
+        return presses.withLock {
+            while waiting == 0 { if !presses.wait(until: end) { return false } }
+            return true
         }
     }
 
@@ -188,8 +211,8 @@ enum Dispatchers {
         if !keepsGeometry.contains(dispatcher) { expectedFrames = nil }
         switch dispatcher {
         case "killactive", "closewindow":
-            omniCommand(["close-focused-window"])
-            refocusAfterClose()
+            let r = omniwmctlTogether([focusedWindowQuery, ["command", "close-focused-window"]])
+            refocusAfterClose(closing: windowID(in: r[0]))
         case "togglefloating", "setfloating", "settiled":
             ReadingWindows.forgetFocused()
             omniCommand(["toggle-focused-window-floating"])
@@ -556,11 +579,17 @@ enum Dispatchers {
     }
 
     /// When the closed window was its app's last (Finder, say), macOS leaves that app active with nothing
-    /// focused. Hyprland moves focus to the next window on the workspace; do the same.
-    private static func refocusAfterClose() {
-        for _ in 0..<6 {
-            usleep(100_000)
+    /// focused. Hyprland moves focus to the next window on the workspace; do the same, once 600 ms have passed or another
+    /// key is pressed (which then finds a focused window). OmniWM lists a closed window for 150 ms more, as the most
+    /// recent one, so when a key cuts the wait short, `closing` is passed over.
+    private static func refocusAfterClose(closing: String?) {
+        usleep(100_000)   // not cut short: until the window is gone, a second close would hit it again
+        var passOver: String?
+        for look in 1...6 {
             if focusedWindowID() != nil { return }
+            if look == 6 { break }
+            guard let closing else { usleep(100_000); continue }   // unknown when the close ran first: wait it out
+            if keyPressed(within: 0.1) { passOver = closing; break }
         }
         let ws = omniwmctl(["query", "workspaces", "--current", "--fields", "id", "--format", "json"])
         guard let wsData = ws.output.data(using: .utf8),
@@ -573,7 +602,7 @@ enum Dispatchers {
         var found: [(String, Int)] = []
         func walk(_ v: Any) {
             if let d = v as? [String: Any] {
-                if let id = d["id"] as? String, id.hasPrefix("ow_") { found.append((id, d["focusRank"] as? Int ?? Int.max)) }
+                if let id = d["id"] as? String, id.hasPrefix("ow_"), id != passOver { found.append((id, d["focusRank"] as? Int ?? Int.max)) }
                 d.values.forEach(walk)
             } else if let a = v as? [Any] { a.forEach(walk) }
         }
@@ -581,8 +610,11 @@ enum Dispatchers {
         if let next = found.min(by: { $0.1 < $1.1 })?.0 { omniwmctl(["window", "focus", next]) }
     }
 
-    private static func focusedWindowID() -> String? {
-        let r = omniwmctl(["query", "windows", "--focused", "--fields", "id", "--format", "json"])
+    private static let focusedWindowQuery = ["query", "windows", "--focused", "--fields", "id", "--format", "json"]
+
+    private static func focusedWindowID() -> String? { windowID(in: omniwmctl(focusedWindowQuery)) }
+
+    private static func windowID(in r: Result) -> String? {
         guard r.ok, let data = r.output.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) else { return nil }
         func find(_ v: Any) -> String? {
@@ -623,8 +655,10 @@ enum Dispatchers {
         let open = Process()
         open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         open.arguments = isBundle ? ["-b", target] : ["-a", target]
-        try? open.run()
+        guard (try? open.run()) != nil else { return }
         open.waitUntilExit()
+        // `open` fails at once for an app you don't have; no window is coming, so don't hold the next key for 4 s.
+        guard open.terminationStatus == 0 else { return Log.write("focusapp: couldn't open '\(target)'") }
         for _ in 0..<40 {
             usleep(100_000)
             if let id = newestWindow() { omniwmctl(["window", "navigate", id]); return }
