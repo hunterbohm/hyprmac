@@ -42,7 +42,7 @@ row before changing that file, and the function notes before changing the code t
 
 ### The key tap (`app/Sources/KeyTap.swift`)
 
-- The key tap's callback must return at once (macOS holds every key press until it does). `KeyTap.fire` logs `slow key tap` when a bound key takes over 1 ms. Binds queue on `Dispatchers.omniQueue` (serial, so presses run in order, `exec` included; a dispatcher that waits for something, like `focusApp` for a window, waits with `keyPressed`, which ends as soon as another press is queued); submap changes happen in the callback, so the next key resolves against the new submap, and only their pill and `reload` hop to the main thread.
+- The key tap's callback must return at once (macOS holds every key press until it does). `KeyTap.fire` logs `slow key tap` when a bound key takes over 1 ms. Binds queue on `Dispatchers.omniQueue` (serial, so presses run in order, `exec` included; closing a window waits for the next focus with `keyPressed`, which ends as soon as another press is queued); submap changes happen in the callback, so the next key resolves against the new submap, and only their pill and `reload` hop to the main thread.
 
 ### Tray on macOS 27 (`app/Sources/Tray.swift`)
 
