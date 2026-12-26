@@ -81,17 +81,18 @@ def main():
         cache[udid] = entry
         return True
 
-    # A sleeping phone drops off Wi-Fi for a few seconds at a time, so keep trying for a while.
+    # A sleeping phone drops off Wi-Fi for a few seconds at a time, so keep trying for a while, but only when there is a
+    # phone to wait for: one read in the last day. Otherwise one look a minute finds a new one as soon as it is awake.
     done, skipped = set(), set()
-    deadline = time.time() + 20
-    while time.time() < deadline:
+    deadline = time.time() + (19 if cache else 0)
+    while True:
         waiting = set(run(f"{BREW}/idevice_id", "-n").split()) - done - skipped
         for udid in waiting:
             if not trusted(udid):
                 skipped.add(udid)
             elif read(udid):
                 done.add(udid)
-        if done and not waiting:
+        if done and not waiting or time.time() >= deadline:
             break
         time.sleep(1)
 
