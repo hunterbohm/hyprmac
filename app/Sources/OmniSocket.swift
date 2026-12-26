@@ -27,12 +27,16 @@ enum OmniSocket {
         let requests = calls.map(translate)
         guard requests.contains(where: { $0 != nil }) else { return calls.map { _ in nil } }
         let spoken = versionLock.withLock { version }
-        guard let replies = exchange(requests, version: spoken) else { return calls.map { _ in nil } }
+        guard var replies = exchange(requests, version: spoken) else { return calls.map { _ in nil } }
         guard let actual = replies.lazy.compactMap({ $0 }).first(where: { $0.code == "protocol_mismatch" })?.version,
               actual != spoken else { return zip(requests, replies).map(result) }
         versionLock.withLock { version = actual }
-        guard let again = exchange(requests, version: actual) else { return calls.map { _ in nil } }
-        return zip(requests, again).map(result)
+        // Only the refused ones go again: one that got no answer may have run.
+        let refused = zip(requests, replies).map { $1?.code == "protocol_mismatch" ? $0 : nil }
+        if let again = exchange(refused, version: actual) {
+            for i in refused.indices where refused[i] != nil { replies[i] = again[i] }
+        }
+        return zip(requests, replies).map(result)
     }
 
     private static func result(_ request: Request?, _ reply: Reply?) -> Dispatchers.Result? {

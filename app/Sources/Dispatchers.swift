@@ -95,19 +95,26 @@ enum Dispatchers {
     }
 
     /// Several calls at the same time, results in order. Over the socket they arrive in one write. The ones left to
-    /// omniwmctl are built first and started back to back, so they reach OmniWM within about a millisecond of each other.
+    /// omniwmctl are built first and started back to back, so they reach OmniWM within about a millisecond of each other;
+    /// with `inOrder`, each of those waits for the one before it instead.
     @discardableResult
-    static func omniwmctlTogether(_ calls: [[String]], quiet: Bool = false) -> [Result] {
+    static func omniwmctlTogether(_ calls: [[String]], quiet: Bool = false, inOrder: Bool = false) -> [Result] {
         var results = OmniSocket.send(calls)
         for (args, r) in zip(calls, results) { if let r { logFailure(args, r, quiet: quiet) } }
         let left = calls.indices.filter { results[$0] == nil }
-        let launches = left.map { makeLaunch(calls[$0]) }
+        for batch in inOrder ? left.map({ [$0] }) : [left] {
+            for (i, r) in zip(batch, startOmniwmctl(batch.map { calls[$0] }, quiet: quiet)) { results[i] = r }
+        }
+        return results.map { $0! }
+    }
+
+    private static func startOmniwmctl(_ calls: [[String]], quiet: Bool) -> [Result] {
+        let launches = calls.map(makeLaunch)
         let started = launches.map { l -> Bool in
             guard let p = l.process else { return false }
             do { try p.run(); return true } catch { Log.write("omniwmctl \(l.args.joined(separator: " ")): \(error)"); return false }
         }
-        for (i, (launch, started)) in zip(left, zip(launches, started)) { results[i] = collect(launch, started: started, quiet: quiet) }
-        return results.map { $0! }
+        return zip(launches, started).map { collect($0, started: $1, quiet: quiet) }
     }
 
     /// Try each command in turn until one succeeds; used where Dwindle and the scrolling layout differ.
@@ -196,8 +203,9 @@ enum Dispatchers {
         if !keepsGeometry.contains(dispatcher) { expectedFrames = nil }
         switch dispatcher {
         case "killactive", "closewindow":
+            let closing = focusedWindowID()
             omniCommand(["close-focused-window"])
-            refocusAfterClose()
+            refocusAfterClose(closing)
         case "togglefloating", "setfloating", "settiled":
             ReadingWindows.forgetFocused()
             omniCommand(["toggle-focused-window-floating"])
@@ -555,20 +563,26 @@ enum Dispatchers {
             if !omniCommand(["move-to-workspace", workspace]) { ReadingWindows.dropFollow() }
             return
         }
-        let id = follow ? focusedWindowID() : nil
-        omniCommand(["move-to-workspace", workspace])
-        guard follow else { return }
-        if let id { omniwmctl(["window", "navigate", id]) }
-        else if let n = Int(workspace) { omniCommand(["switch-workspace", String(n)]) }
-        else { omniCommand(["switch-workspace", workspace == "down" ? "next" : "prev"]) }
+        guard follow else { omniCommand(["move-to-workspace", workspace]); return }
+        let show = focusedWindowID().map { ["window", "navigate", $0] }
+            ?? ["command", "switch-workspace", Int(workspace) != nil ? workspace : workspace == "down" ? "next" : "prev"]
+        // Both in one write. For about 10 ms after a move OmniWM is still focusing the window left behind, and a
+        // navigate that arrives then is undone or leaves nothing focused.
+        omniwmctlTogether([["command", "move-to-workspace", workspace], show], inOrder: true)
     }
 
     /// When the closed window was its app's last (Finder, say), macOS leaves that app active with nothing
     /// focused. Hyprland moves focus to the next window on the workspace; do the same.
-    private static func refocusAfterClose() {
-        for _ in 0..<6 {
-            usleep(100_000)
-            if focusedWindowID() != nil { return }
+    private static func refocusAfterClose(_ closing: String?) {
+        for look in 1...30 {
+            usleep(20_000)
+            switch focusedWindowID() {
+            case nil: continue
+            // OmniWM goes on naming the closed window for about 150 ms, and the next key would act on it. One that stays
+            // longer is still open (asking to save, say).
+            case closing where look < 15: continue
+            default: return
+            }
         }
         let ws = omniwmctl(["query", "workspaces", "--current", "--fields", "id", "--format", "json"])
         guard let wsData = ws.output.data(using: .utf8),

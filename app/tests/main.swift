@@ -439,6 +439,29 @@ omni.answer = { r in r["version"] as? Int == 26 ? ["ok": true, "status": "execut
 expect(Dispatchers.omniwmctl(split).ok && omni.connections.count == 2 && ctlCalls().isEmpty, "socket: a newer OmniWM's protocol version is picked up")
 expect(Dispatchers.omniwmctl(split).ok && omni.connections.count == 1, "socket: and remembered")
 
+omni.answer = { r in (r["payload"] as? [String: Any])?["name"] as? String == "swap-split" ? nil
+    : r["version"] as? Int == 27 ? ["ok": true, "status": "executed", "version": 27]
+    : ["ok": false, "status": "error", "code": "protocol_mismatch", "version": 27] }
+both = Dispatchers.omniwmctlTogether([split, swap], quiet: true)
+let swaps = omni.connections.joined().filter { ($0["payload"] as? [String: Any])?["name"] as? String == "swap-split" }
+expect(both.map(\.ok) == [true, false] && swaps.count == 1 && ctlCalls().isEmpty,
+       "socket: a new version resends only the calls OmniWM refused, not one it left unanswered")
+
+omni.answer = { r in r["kind"] as? String == "query"
+    ? ["ok": true, "version": 27, "result": ["payload": ["windows": [["id": "ow_1"]]]]] : ["ok": true, "status": "executed", "version": 27] }
+Dispatchers.run("movetoworkspace", "3", sync: true)
+expect(omni.connections.last?.compactMap { ($0["payload"] as? [String: Any])?["name"] as? String } == ["move-to-workspace", "navigate"] && ctlCalls().isEmpty,
+       "socket: moving a window and following it go out in one write")
+
+var looks = 0
+omni.answer = { r in
+    guard r["kind"] as? String == "query" else { return ["ok": true, "status": "executed", "version": 27] }
+    looks += 1
+    return ["ok": true, "version": 27, "result": ["payload": ["windows": [["id": looks < 4 ? "ow_1" : "ow_2"]]]]]
+}
+Dispatchers.run("killactive", "", sync: true)
+expect(looks == 4, "close: the next key waits until OmniWM stops naming the closed window")
+
 omni.answer = { _ in ["ok": false, "status": "error", "code": "invalid_arguments"] }
 expect(Dispatchers.omniwmctl(split).ok && ctlCalls() == ["command toggle-split"], "socket: a request OmniWM can't read goes to omniwmctl")
 
@@ -448,6 +471,8 @@ expect(!Dispatchers.omniwmctl(split, quiet: true).ok && ctlCalls().isEmpty, "soc
 expect(Dispatchers.omniwmctl(["ping"]).ok && ctlCalls() == ["ping"], "socket: anything else runs omniwmctl")
 unlink(FakeOmni.path)
 expect(Dispatchers.omniwmctl(split).ok && ctlCalls() == ["command toggle-split"], "socket: with no socket, omniwmctl runs")
+Dispatchers.run("movetoworkspace", "3", sync: true)
+expect(ctlCalls().suffix(2) == ["command move-to-workspace 3", "command switch-workspace 3"], "socket: and a move still comes before its follow")
 unlink(ctl)
 
 print(failures == 0 ? "all passed" : "\(failures) failed")
