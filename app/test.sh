@@ -10,7 +10,7 @@ sources=()
 for file in "$here"/Sources/*.swift; do
     [[ "$(basename "$file")" == main.swift ]] || sources+=("$file")
 done
-swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
+swiftc -j "$(sysctl -n hw.ncpu)" -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
   -framework AppKit -framework ApplicationServices \
   -o "$work/tests" "${sources[@]}" "$here/tests/main.swift"
 "$work/tests"

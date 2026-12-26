@@ -8,7 +8,8 @@ mkdir -p "$out"
 app="$out/HyprMac.app"
 rm -rf "$app.tmp"
 mkdir -p "$app.tmp/Contents/MacOS" "$app.tmp/Contents/Resources"
-swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
+# Without -j, swiftc compiles one file at a time.
+swiftc -O -j "$(sysctl -n hw.ncpu)" -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
   -framework AppKit -framework ApplicationServices \
   -o "$app.tmp/Contents/MacOS/hyprmac" "$here"/Sources/*.swift
 cp "$here/Info.plist" "$app.tmp/Contents/Info.plist"
