@@ -352,7 +352,7 @@ enum Dispatchers {
               let wsID = ws["id"] as? String, let layout = ws["layout"] as? String,
               let windows = payload(r[1])?["windows"] as? [[String: Any]] else { return nil }
         var tiles = tiles(from: windows.filter { ($0["workspace"] as? [String: Any])?["id"] as? String == wsID })
-        guard layout == "dwindle" else { return WorkspaceRead(layout: layout, tiles: tiles) }
+        guard layout == "dwindle", !tiles.isEmpty else { return WorkspaceRead(layout: layout, tiles: tiles) }
         if r.count > 2 {
             let answer = payload(r[2])
             // OmniWM answers for the screen it takes commands on; that can be another one than the focused window's.
