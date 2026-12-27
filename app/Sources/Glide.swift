@@ -139,7 +139,7 @@ enum Glide {
     }
 
     /// Follow the real windows: give the pictures of resized ones their new look, and clear the pictures once everything
-    /// is in place. A newer move takes over by raising the stage's turn.
+    /// is in place. A newer move takes over by giving the stage a new turn.
     private static func watch(_ aim: Frames, slots: Frames, fit: TileFit, turn: Int) {
         var targets = aim
         let ids = Array(targets.keys)
@@ -254,8 +254,10 @@ struct TileFit: Equatable {
         typealias Tile = (id: CGWindowID, slot: CGRect)
         /// The two halves of a group, and where the boundary between them lies.
         func halves(_ group: [Tile], _ low: (CGRect) -> CGFloat, _ high: (CGRect) -> CGFloat) -> (cut: CGFloat, [Tile], [Tile])? {
-            for cut in Set(group.map { low($0.slot) }).sorted().dropFirst() where group.allSatisfy({ high($0.slot) < cut + 0.001 || low($0.slot) > cut - 0.001 }) {
-                return (cut, group.filter { high($0.slot) < cut + 0.001 }, group.filter { low($0.slot) > cut - 0.001 })
+            // Edges that should be equal can differ in the last digit; a cut there would leave one half empty.
+            let edges = group.map { low($0.slot) }.sorted()
+            for cut in edges where cut > edges[0] + 0.001 && group.allSatisfy({ high($0.slot) < cut + 0.001 || low($0.slot) > cut - 0.001 }) {
+                return (cut, group.filter { low($0.slot) <= cut - 0.001 }, group.filter { low($0.slot) > cut - 0.001 })
             }
             return nil
         }
@@ -444,8 +446,10 @@ private final class Stage {
 
     let fit: TileFit
     private(set) var items: [CGWindowID: Item] = [:]
-    /// Goes up with every move, so what an earlier one still has planned doesn't happen.
+    /// New with every move, and never the same on two stages, so what an earlier move still has planned doesn't happen.
+    /// 0 until the first glide.
     private(set) var turn = 0
+    private static var turns = 0
     private let panel: NSPanel
     /// Holds everything, with y pointing down as in the frames. (AppKit sets the view's own layer's direction itself.)
     private let root = CALayer()
@@ -522,9 +526,14 @@ private final class Stage {
         CATransaction.commit()
     }
 
+    private func nextTurn() {
+        Stage.turns += 1
+        turn = Stage.turns
+    }
+
     /// Stop what the last move still had planned: another one is coming.
     func hold() {
-        turn += 1
+        nextTurn()
         Stage.directly {
             root.removeAllAnimations()
             root.opacity = 1
@@ -534,7 +543,7 @@ private final class Stage {
     func glide(to targets: Glide.Frames, speed: Double, keepingTurn: Bool = false) -> Int {
         // Closing a window holds the pictures still until it is gone.
         if turn == 0 { renewed = CACurrentMediaTime() }
-        if !keepingTurn { turn += 1 }
+        if !keepingTurn { nextTurn() }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (id, item) in items {
@@ -655,7 +664,7 @@ private final class Stage {
     }
 
     func remove() {
-        turn += 1
+        nextTurn()
         panel.orderOut(nil)
     }
 }

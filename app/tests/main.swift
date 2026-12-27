@@ -526,6 +526,11 @@ if let fitted {
     let three: Glide.Frames = [1: CGRect(x: 0, y: 0, width: 0.5, height: 1), 2: CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5), 3: CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5)]
     let tall = fitted.frames(three, minimums: [3: CGSize(width: 600, height: 500)])
     expect(tall[3]!.isNear(CGRect(x: 422, y: 206, width: 600, height: 500)) && tall[2]!.isNear(CGRect(x: 422, y: 34, width: 600, height: 170)) && tall[1]!.isNear(CGRect(x: 2, y: 34, width: 418, height: 672)), "pictures: in both directions, and for the windows that share the side")
+    // As OmniWM's tree adds up: the top edges of 1 and 2 differ in the last digit.
+    let four: Glide.Frames = [1: CGRect(x: 0, y: 0, width: 0.5, height: 0.4), 2: CGRect(x: 0.5, y: 2.22e-16, width: 0.5, height: 0.28),
+                              3: CGRect(x: 0.5, y: 0.28, width: 0.5, height: 0.12), 4: CGRect(x: 0, y: 0.4, width: 1, height: 0.6)]
+    let uneven = fitted.frames(four, minimums: [1: CGSize(width: 574, height: 0)])
+    expect(uneven[1]!.isNear(CGRect(x: 2, y: 34, width: 574, height: 268)) && uneven[2]!.isNear(CGRect(x: 578, y: 34, width: 444, height: 187)) && uneven[4]!.isNear(CGRect(x: 2, y: 304, width: 1020, height: 402)), "pictures: edges that differ by a rounding error are the same edge")
     expect(fitted.frames(three, minimums: [9: CGSize(width: 900, height: 900)]) == three.mapValues(fitted.frame), "pictures: another workspace's window changes nothing")
 }
 

@@ -204,7 +204,8 @@ enum Dispatchers {
         switch dispatcher {
         case "killactive", "closewindow":
             let closing = focusedWindowID()
-            rearrange([["close-focused-window"]], done: { gone(closing) })
+            let shown = Glide.ready ? Glide.windowsOnScreen() : []
+            rearrange([["close-focused-window"]], done: { gone(closing, before: shown) })
             refocusAfterClose(closing)
         case "togglefloating", "setfloating", "settiled":
             ReadingWindows.forgetFocused()
@@ -441,9 +442,9 @@ enum Dispatchers {
     }
 
     /// Whether the window has left OmniWM's list. Closing takes most apps about 170 ms; one that takes longer than this
-    /// may be asking first, and one that opens a window is.
-    private static func gone(_ window: String?) -> Bool {
-        let start = Date(), shown = Glide.windowsOnScreen()
+    /// may be asking first, and one that shows a window that wasn't there `before` the close is.
+    private static func gone(_ window: String?, before shown: Set<CGWindowID>) -> Bool {
+        let start = Date()
         while Date().timeIntervalSince(start) < 0.35, Glide.windowsOnScreen().isSubset(of: shown) {
             let r = omniwmctl(["query", "windows", "--visible", "--fields", "id", "--format", "json"], quiet: true)
             guard let windows = payload(r)?["windows"] as? [[String: Any]] else { return false }
