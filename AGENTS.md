@@ -2,7 +2,7 @@
 
 This repo makes a Mac feel like Hyprland. A small Swift agent (`app/Sources`) reads
 `~/.config/hyprmac/hyprland.conf`, catches bound keys with a CGEvent tap, and runs each Hyprland
-dispatcher through OmniWM's `omniwmctl`. It also writes the look-and-feel settings into OmniWM's
+dispatcher through OmniWM's IPC socket (`omniwmctl` for the rest). It also writes the look-and-feel settings into OmniWM's
 `~/.config/omniwm/settings.luau` (OmniWM 0.9 and later; it stopped reading `settings.toml`). The README covers user-facing behavior.
 
 ## Before you change code
