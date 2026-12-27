@@ -81,7 +81,66 @@ enum Glide {
         Set(Window.onScreen().filter { (0..<20).contains($0.layer) }.map(\.id))
     }
 
-    /// Take the pictures away now, for anything that shows other windows (a workspace switch, say).
+    /// A switch from one workspace to another on the same display, by OmniWM's names for them.
+    struct Trip {
+        let from: String
+        /// Where OmniWM's tree has this workspace's tiles; empty when it doesn't say.
+        let slots: Frames
+        let leaving: Set<CGWindowID>
+        let to: String
+        let coming: [CGWindowID]
+        /// Those of `coming` that OmniWM tiles.
+        let tiles: Set<CGWindowID>
+        /// The window that will have the focus there.
+        let focus: CGWindowID?
+        /// A window that moves to that workspace too, and stays in sight.
+        let carried: CGWindowID?
+        let forward: Bool
+        let display: CGDirectDisplayID
+    }
+
+    /// Cover the windows, have `change` switch the workspace, and slide from pictures of the one to pictures of the other,
+    /// whose windows can be pictured where they are parked, at the edge of the screen. The slide starts before `change`
+    /// with every window where it was last seen, and what that got wrong glides into place on the way; it waits for
+    /// `change` only where a window was never seen. False, before `change`, where pictures can't be used.
+    static func slide(_ trip: Trip, change: () -> Frames?) -> Bool {
+        guard ready, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return false }
+        let windows = Window.onScreen()
+        let coming = windows.filter { trip.coming.contains($0.id) }
+        guard coming.allSatisfy(\.capturable) else { return false }
+        let kept = DispatchQueue.main.sync { () -> (fit: TileFit, pictured: Bool)? in
+            guard let stage, stage.shows(trip) else { return nil }
+            stage.hold()
+            return (stage.fit, stage.page(of: trip) != nil)
+        }
+        let fit: TileFit, pictures: [CGWindowID: CGImage]
+        if let kept {
+            fit = kept.fit
+            pictures = kept.pictured ? [:] : Capture.each(coming.map(\.id))
+        } else {
+            guard let raised = raise(over: trip.slots, on: trip.display, windows, and: coming.map(\.id)) else { return false }
+            (fit, pictures) = raised
+        }
+        var start = DispatchTime.now().uptimeNanoseconds
+        func begin(_ stage: Stage, _ targets: Frames) -> Int {
+            start = DispatchTime.now().uptimeNanoseconds
+            return stage.slide(trip, coming.reversed().compactMap { w in pictures[w.id].map { (w, $0) } }, to: targets, speed: speed)
+        }
+        let early = DispatchQueue.main.sync { stage.flatMap { $0.knows(trip, coming) ? begin($0, [:]) : nil } }
+        guard let slots = change() else {
+            uncover()
+            return true
+        }
+        let sliding = DispatchQueue.main.sync { () -> (targets: Frames, turn: Int)? in
+            guard let stage else { return nil }
+            let targets = fit.frames(slots, minimums: minimums)
+            return (targets, early == nil ? begin(stage, targets) : stage.glide(to: targets, speed: speed, keepingTurn: true))
+        }
+        if let sliding { queue.async { [start] in watch(sliding.targets, slots: slots, fit: fit, turn: sliding.turn, since: start, coming: coming.map(\.id), leaving: trip.leaving) } }
+        return true
+    }
+
+    /// Take the pictures away now, for anything that shows other windows (a scratchpad, say).
     static func uncover() {
         guard wanted else { return }
         DispatchQueue.main.async { stage?.remove(); stage = nil }
@@ -95,6 +154,8 @@ enum Glide {
     private static var minimums: [CGWindowID: CGSize] = [:]
     /// The last layout that was measured, per display: windows still moving can't be measured.
     private static var fits: [CGDirectDisplayID: TileFit] = [:]
+    /// The same, roughly, for windows that never fill their slots exactly.
+    private static var guesses: [CGDirectDisplayID: TileFit] = [:]
 
     /// Put pictures over the windows, or keep the ones a move a moment ago left there. nil: the plain way it is.
     private static func cover(_ slots: Frames) -> TileFit? {
@@ -105,28 +166,40 @@ enum Glide {
         }
         if let kept { return kept }
         let windows = Window.onScreen()
-        let tiles = windows.filter { slots[$0.id] != nil }
-        guard tiles.count == slots.count, let middle = tiles.first.map({ CGPoint(x: $0.frame.midX, y: $0.frame.midY) }) else { return nil }
+        guard let middle = windows.first(where: { slots[$0.id] != nil }).map({ CGPoint(x: $0.frame.midX, y: $0.frame.midY) }) else { return nil }
         var display = CGDirectDisplayID(), count: UInt32 = 0
         guard CGGetDisplaysWithPoint(middle, 1, &display, &count) == .success, count == 1 else { return nil }
+        return raise(over: slots, on: display, windows)?.fit
+    }
+
+    /// Put pictures over the windows of a display, and take some of `others` at the same time.
+    private static func raise(over slots: Frames, on display: CGDirectDisplayID, _ windows: [Window], and others: [CGWindowID] = [])
+        -> (fit: TileFit, pictures: [CGWindowID: CGImage])? {
         let screen = CGDisplayBounds(display)
+        let tiles = windows.filter { slots[$0.id] != nil }
+        guard tiles.count == slots.count else { return nil }
         let real = Dictionary(uniqueKeysWithValues: tiles.map { ($0.id, $0.frame) })
-        let exact = TileFit(slots: slots, real: real)
+        var exact = TileFit(slots: slots, real: real)
+        if tiles.count == 1, let known = fits[display] { exact?.gap = known.gap }   // one window shows no gap
         if let exact { fits[display] = exact }
-        guard let fit = exact ?? fits[display] ?? TileFit(roughly: slots, real: real) else { return nil }
-        // Windows of other workspaces are parked with a pixel or two showing.
-        let seen = windows.filter { w in let part = w.frame.intersection(screen); return part.width > 4 && part.height > 4 }
-        let shown = seen.filter { $0.layer == 0 }
+        if exact == nil, let guess = TileFit(roughly: slots, real: real) { guesses[display] = guess }
+        guard let fit = exact ?? fits[display] ?? guesses[display] else { return nil }   // an empty workspace has to know from before
+        let seen = windows.filter { $0.isSeen(on: screen) }
+        // A bar stays live, so the pictures leave its strip of the screen free.
+        let bars = seen.filter { $0.layer >= 0 && $0.frame.width > screen.width * 0.8 && $0.frame.height < 80 && ($0.frame.minY <= screen.minY || $0.frame.maxY >= screen.maxY) }
+        let top = bars.filter { $0.frame.minY <= screen.minY }.map(\.frame.maxY).max() ?? screen.minY
+        let bottom = bars.filter { $0.frame.minY > screen.minY }.map(\.frame.minY).min() ?? screen.maxY
+        let shown = seen.filter { w in w.layer == 0 && !bars.contains { $0.id == w.id } }
         // A window that may not be captured would turn blank.
         guard shown.count <= 12, shown.allSatisfy(\.capturable) else { return nil }
         let below = seen.filter { $0.layer < 0 && $0.owner != "Window Server" }.map(\.id)
-        let pictures = Capture.each(shown.map(\.id))
+        let pictures = Capture.each(shown.map(\.id) + others)
         guard tiles.allSatisfy({ pictures[$0.id] != nil }), let backdrop = Desktop.picture(of: below, on: display) else { return nil }
         return DispatchQueue.main.sync {
             stage?.remove()
-            stage = Stage(display: display, screen: screen, fit: fit, backdrop: backdrop, tiles: Set(slots.keys),
-                          windows: shown.reversed().compactMap { w in pictures[w.id].map { (w, $0) } })
-            return stage?.fit
+            stage = Stage(display: display, screen: screen, free: CGRect(x: screen.minX, y: top, width: screen.width, height: bottom - top), fit: fit,
+                          backdrop: backdrop, tiles: Set(slots.keys), windows: shown.reversed().compactMap { w in pictures[w.id].map { (w, $0) } })
+            return stage.map { ($0.fit, pictures) }
         }
     }
 
@@ -140,11 +213,13 @@ enum Glide {
 
     /// Follow the real windows: give the pictures of resized ones their new look, and clear the pictures once everything
     /// is in place. A newer move takes over by giving the stage a new turn.
-    private static func watch(_ aim: Frames, slots: Frames, fit: TileFit, turn: Int) {
+    /// After a slide, `coming` and `leaving` are the windows of the two workspaces.
+    private static func watch(_ aim: Frames, slots: Frames, fit: TileFit, turn: Int, since start: UInt64 = DispatchTime.now().uptimeNanoseconds,
+                              coming: [CGWindowID] = [], leaving: Set<CGWindowID>? = nil) {
         var targets = aim
         let ids = Array(targets.keys)
-        var pictured = DispatchQueue.main.sync { stage?.turn == turn ? stage?.items.mapValues(\.pictured) : nil } ?? [:]
-        let start = DispatchTime.now().uptimeNanoseconds
+        guard let (sizes, screen) = DispatchQueue.main.sync(execute: { stage.flatMap { $0.turn == turn ? ($0.items.mapValues(\.pictured), $0.screen) : nil } }) else { return }
+        var pictured = sizes
         var end = length, still = 0
         var last: Frames = [:]
         while true {
@@ -154,14 +229,18 @@ enum Glide {
             let real = Window.frames(of: ids)
             still = real == last ? still + 1 : 0
             last = real
-            let there = ids.allSatisfy { id in real[id].map { $0.isNear(targets[id]!) } ?? true }
+            // After a slide, windows count from when OmniWM has fetched them from the edge of the screen.
+            let arrived = leaving == nil || (real.values.allSatisfy { $0.isSeen(on: screen) }
+                && (now > 0.5 || Window.frames(of: coming).values.allSatisfy { $0.isSeen(on: screen) }
+                    && !Window.frames(of: Array(leaving!)).values.contains { $0.isSeen(on: screen) }))
+            let there = arrived && ids.allSatisfy { id in real[id].map { $0.isNear(targets[id]!) } ?? true }
             let close = there || ids.allSatisfy { id in real[id].map { $0.isNear(targets[id]!, within: tolerance) } ?? true }
             let resized = real.filter { id, frame in
                 pictured[id].map { abs($0.width - frame.width) > 1 || abs($0.height - frame.height) > 1 } ?? false
             }
             // A picture taken while the app still follows a resize can catch it half drawn, so wait for the end of it; only
             // a held resize key goes on long enough to need one before that.
-            if now > 1.5 {
+            if now > (leaving == nil ? 1.5 : 0.8) {
                 break   // An app that never gets there.
             } else if !resized.isEmpty, (there && still > 0) || age > 0.25 {
                 let pictures = Capture.each(Array(resized.keys))
@@ -175,7 +254,7 @@ enum Glide {
                 end = max(end, now + blending)
             } else if there, now >= end {
                 break
-            } else if !there, still >= (close ? 3 : 8), close || now > 0.2 {
+            } else if !there, arrived, still >= (close ? 3 : 8), close || now > 0.2 {
                 // A window keeps to its own sizes: glide on to where they all really are.
                 targets.merge(real) { $1 }
                 DispatchQueue.main.async {
@@ -188,7 +267,7 @@ enum Glide {
                     guard let stage, stage.turn == turn else { return }
                     _ = stage.glide(to: targets, speed: speed, keepingTurn: true)
                 }
-                end = now + length / 2
+                end = max(end, now + length / 2)
             }
         }
         DispatchQueue.main.async {
@@ -313,6 +392,12 @@ struct TileFit: Equatable {
 }
 
 extension CGRect {
+    /// Windows of other workspaces are parked at the edge of the screen with a pixel or two showing.
+    func isSeen(on screen: CGRect) -> Bool {
+        let part = intersection(screen)
+        return part.width > 4 && part.height > 4
+    }
+
     /// The same place, give or take the rounding to whole pixels.
     func isNear(_ other: CGRect, within slack: CGFloat = 2) -> Bool {
         abs(minX - other.minX) <= slack && abs(minY - other.minY) <= slack && abs(maxX - other.maxX) <= slack && abs(maxY - other.maxY) <= slack
@@ -337,6 +422,8 @@ private struct Window {
         owner = info[kCGWindowOwnerName as String] as? String ?? ""
         capturable = info[kCGWindowSharingState as String] as? Int != 0
     }
+
+    func isSeen(on screen: CGRect) -> Bool { frame.isSeen(on: screen) }
 
     /// Front to back.
     static func onScreen() -> [Window] {
@@ -395,10 +482,11 @@ private enum Capture {
     private static let captureList = dlsym(skyLight, "SLSHWCaptureWindowList").map { unsafeBitCast($0, to: CaptureList.self) }
     private static let connection = dlsym(skyLight, "SLSMainConnectionID").map { unsafeBitCast($0, to: (@convention(c) () -> Int32).self)() }
 
-    /// The windows as one picture, at full resolution and whole even where they reach off the screen.
+    /// The windows as one picture, at full resolution and whole even where they reach off the screen (`1 << 15`; without it
+    /// a parked window is the pixel that shows).
     static func together(_ ids: [CGWindowID]) -> CGImage? {
         guard let captureList, let connection, !ids.isEmpty else { return nil }
-        return (captureList(connection, ids, UInt32(ids.count), 1 << 8 | 1 << 11)?.takeRetainedValue() as? [CGImage])?.first
+        return (captureList(connection, ids, UInt32(ids.count), 1 << 8 | 1 << 11 | 1 << 15)?.takeRetainedValue() as? [CGImage])?.first
     }
 
     /// A picture of each, taken at the same time.
@@ -433,7 +521,8 @@ private enum Desktop {
     }
 }
 
-/// The pictures on screen: a click-through panel over one display's windows, below its bars and menus. Main thread only.
+/// The pictures on screen: a click-through panel over one display's windows, below its bars and menus. Workspaces are pages
+/// side by side on a strip, and a slide moves the strip. Main thread only.
 private final class Stage {
     struct Item {
         /// Clips the pictures to the window's current frame.
@@ -444,24 +533,48 @@ private final class Stage {
         var pictured: CGSize
     }
 
+    private struct Page {
+        let layer = CALayer()
+        /// Where it is on the strip.
+        let place: Int
+        /// OmniWM's name for the workspace. A move doesn't say.
+        var workspace: String?
+        var windows: Set<CGWindowID> = []
+        var items: [CGWindowID: Item] = [:]
+    }
+
     let fit: TileFit
-    private(set) var items: [CGWindowID: Item] = [:]
+    let screen: CGRect
+    private let display: CGDirectDisplayID
+    private var pages = [Page(place: 0)]
+    /// The page on screen, or on its way there.
+    private var current = 0
+    private(set) var items: [CGWindowID: Item] {
+        get { pages[current].items }
+        set { pages[current].items = newValue }
+    }
     /// New with every move, and never the same on two stages, so what an earlier move still has planned doesn't happen.
     /// 0 until the first glide.
     private(set) var turn = 0
     private static var turns = 0
     private let panel: NSPanel
-    /// Holds everything, with y pointing down as in the frames. (AppKit sets the view's own layer's direction itself.)
+    /// Holds everything, cut off at the bars, with y pointing down as in the frames. (AppKit sets the view's own layer's direction itself.)
     private let root = CALayer()
-    private let origin: CGPoint
+    private let strip = CALayer()
+    /// From one page to the next: a screen, and a bit of desktop between them.
+    private var stride: CGFloat { screen.width + 40 }
     /// Pixels per point in the pictures.
     private let scale: CGFloat
+    /// OmniWM's border around the focused window as last seen, and how far it reaches beyond the window.
+    private static var border: (picture: CGImage, reach: CGFloat)?
 
-    init?(display: CGDirectDisplayID, screen: CGRect, fit: TileFit, backdrop: CGImage, tiles: Set<CGWindowID>, windows: [(Window, CGImage)]) {
+    /// `free` is the part of the screen without bars.
+    init?(display: CGDirectDisplayID, screen: CGRect, free: CGRect, fit: TileFit, backdrop: CGImage, tiles: Set<CGWindowID>, windows: [(Window, CGImage)]) {
         let key = NSDeviceDescriptionKey("NSScreenNumber")
         guard let shown = NSScreen.screens.first(where: { $0.deviceDescription[key] as? CGDirectDisplayID == display }) else { return nil }
         self.fit = fit
-        origin = screen.origin
+        self.screen = screen
+        self.display = display
         scale = shown.backingScaleFactor
         panel = NSPanel(contentRect: shown.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = NSWindow.Level(NSWindow.Level.normal.rawValue + 1)
@@ -481,20 +594,25 @@ private final class Stage {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         root.isGeometryFlipped = true
-        root.frame = CGRect(origin: .zero, size: screen.size)
+        root.frame = CGRect(x: 0, y: screen.maxY - free.maxY, width: free.width, height: free.height)   // y points up here
+        root.bounds = local(free)
+        root.masksToBounds = true
         view.layer?.addSublayer(root)
         let desktop = CALayer()
         desktop.frame = CGRect(origin: .zero, size: screen.size)
         desktop.contents = backdrop
-        desktop.zPosition = -2
         root.addSublayer(desktop)
+        strip.anchorPoint = .zero
+        root.addSublayer(strip)
+        strip.addSublayer(pages[0].layer)
         // Back to front. A window's border may come before the window itself.
         var others: [(CGRect, CALayer)] = []
         for (window, picture) in windows {
             let layer = CALayer()
             layer.anchorPoint = .zero
             layer.frame = local(window.frame)
-            root.addSublayer(layer)
+            pages[0].layer.addSublayer(layer)
+            homes[window.id] = window.frame
             if tiles.contains(window.id) {
                 layer.masksToBounds = true
                 items[window.id] = Item(frame: layer, pictured: window.frame.size)
@@ -510,13 +628,113 @@ private final class Stage {
             // A border around a window: its corners and edges keep their size, its empty middle stretches.
             layer.contentsCenter = CGRect(x: 0.5, y: 0.5, width: 0.01 / frame.width, height: 0.01 / frame.height)
             items[host.key]?.riders.append(layer)
+            Stage.border = (layer.contents as! CGImage, host.value.frame.frame.minX - frame.minX)
         }
         panel.orderFrontRegardless()
         CATransaction.commit()
         CATransaction.flush()
     }
 
-    private func local(_ frame: CGRect) -> CGRect { frame.offsetBy(dx: -origin.x, dy: -origin.y) }
+    private func local(_ frame: CGRect) -> CGRect { frame.offsetBy(dx: -screen.minX, dy: -screen.minY) }
+
+    /// Where windows were when last seen, for when their workspace comes back.
+    private static var homes: [CGWindowID: CGRect] = [:]
+    private var homes: [CGWindowID: CGRect] {
+        get { Stage.homes }
+        set { Stage.homes = newValue.count > 200 ? [:] : newValue }
+    }
+
+    /// The place a parked window left, unless it has changed size since.
+    private func home(of window: Window) -> CGRect? {
+        if let home = homes[window.id], home.size == window.frame.size { return home }
+        // Parking moves a window sideways only, so there is just one place for a fullscreen one.
+        return window.frame.width > screen.width - 4 ? window.frame.offsetBy(dx: screen.midX - window.frame.midX, dy: 0) : nil
+    }
+
+    /// Whether a slide can start before OmniWM says where the windows go.
+    func knows(_ trip: Glide.Trip, _ coming: [Window]) -> Bool {
+        page(of: trip) != nil || trip.tiles.isSubset(of: coming.filter { home(of: $0) != nil }.map(\.id))
+    }
+
+    /// Whether the page on screen is the workspace a slide starts from.
+    func shows(_ trip: Glide.Trip) -> Bool {
+        guard display == trip.display, let page = pages.indices.contains(current) ? pages[current] : nil else { return false }
+        return (page.workspace ?? trip.from) == trip.from && (trip.carried.map { page.items[$0] != nil } ?? true)
+    }
+
+    /// The page of the workspace a slide goes to, if it is still on the strip with the same windows.
+    func page(of trip: Glide.Trip) -> Int? {
+        trip.carried != nil ? nil : pages.firstIndex { $0.workspace == trip.to && $0.windows == Set(trip.coming) }
+    }
+
+    /// Slide to another workspace's page. `windows` come back to front, with a picture of each. One without a target goes
+    /// where it was last seen.
+    func slide(_ trip: Glide.Trip, _ windows: [(Window, CGImage)], to targets: Glide.Frames, speed: Double) -> Int {
+        nextTurn()
+        self.speed = speed
+        renewed = CACurrentMediaTime()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pages[current].workspace = trip.from
+        pages[current].windows = trip.leaving
+        if let page = page(of: trip) {
+            current = page
+        } else {
+            var place = pages[current].place
+            if let old = pages.firstIndex(where: { $0.workspace == trip.to }) {   // its windows have changed
+                place = pages[old].place
+                pages[old].layer.removeFromSuperlayer()
+                pages.remove(at: old)
+                if old < current { current -= 1 }
+            } else {
+                repeat { place += trip.forward ? 1 : -1 } while pages.contains { $0.place == place }
+            }
+            var page = Page(place: place, workspace: trip.to, windows: Set(trip.coming))
+            page.layer.position.x = CGFloat(place) * stride
+            strip.addSublayer(page.layer)
+            for (window, picture) in windows {
+                let layer = CALayer()
+                layer.anchorPoint = .zero
+                guard let frame = targets[window.id] ?? home(of: window) else { continue }   // shows once the pictures go
+                layer.frame = local(frame)
+                if trip.tiles.contains(window.id) {
+                    layer.masksToBounds = true
+                    let size = CGSize(width: CGFloat(picture.width) / scale, height: CGFloat(picture.height) / scale)
+                    page.items[window.id] = Item(frame: layer, pictured: size)
+                    show(picture, size: size, in: layer)
+                } else {
+                    layer.contents = picture
+                    layer.contentsScale = scale
+                }
+                page.layer.addSublayer(layer)
+            }
+            if let id = trip.carried, let item = pages[current].items.removeValue(forKey: id) {
+                // It changes pages without moving on screen, and then goes to its new place while the pages move.
+                for layer in [item.frame] + item.riders {
+                    layer.position.x += CGFloat(pages[current].place - place) * stride
+                    page.layer.addSublayer(layer)
+                }
+                page.items[id] = item
+                page.windows.insert(id)
+                if let target = targets[id] { send(item, to: local(target)) }
+            } else if let border = Stage.border, let focus = trip.focus, let item = page.items[focus] {
+                let layer = CALayer()
+                layer.anchorPoint = .zero
+                layer.frame = item.frame.frame.insetBy(dx: -border.reach, dy: -border.reach)
+                layer.contents = border.picture
+                layer.contentsScale = scale
+                layer.contentsCenter = CGRect(x: 0.5, y: 0.5, width: 0.01 / layer.frame.width, height: 0.01 / layer.frame.height)
+                page.layer.addSublayer(layer)
+                page.items[focus]?.riders.append(layer)
+            }
+            pages.append(page)
+            current = pages.count - 1
+        }
+        move(strip, to: CGRect(origin: CGPoint(x: -CGFloat(pages[current].place) * stride, y: 0), size: strip.frame.size), speed)
+        CATransaction.commit()
+        CATransaction.flush()
+        return turn
+    }
 
     /// Change layers without Core Animation's own animations.
     private static func directly(_ change: () -> Void) {
@@ -544,6 +762,7 @@ private final class Stage {
         // Closing a window holds the pictures still until it is gone.
         if turn == 0 { renewed = CACurrentMediaTime() }
         if !keepingTurn { nextTurn() }
+        self.speed = speed
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (id, item) in items {
@@ -559,22 +778,26 @@ private final class Stage {
                 }
                 continue
             }
-            let old = item.frame.frame
-            for rider in item.riders {
-                let f = rider.frame
-                move(rider, to: CGRect(x: target.minX + f.minX - old.minX, y: target.minY + f.minY - old.minY,
-                                       width: target.width + f.width - old.width, height: target.height + f.height - old.height), speed)
-            }
-            move(item.frame, to: target, speed)
-            for picture in item.frame.sublayers ?? [] {
-                guard let size = (picture.value(forKey: "picturedSize") as? NSValue)?.sizeValue else { continue }
-                move(picture, to: CGRect(x: 0, y: 0, width: max(size.width, target.width), height: max(size.height, target.height)), speed)
-            }
+            send(item, to: target)
         }
-        self.speed = speed
         CATransaction.commit()
         CATransaction.flush()
         return turn
+    }
+
+    /// Glide one window's pictures, and its border.
+    private func send(_ item: Item, to target: CGRect) {
+        let old = item.frame.frame
+        for rider in item.riders {
+            let f = rider.frame
+            move(rider, to: CGRect(x: target.minX + f.minX - old.minX, y: target.minY + f.minY - old.minY,
+                                   width: target.width + f.width - old.width, height: target.height + f.height - old.height), speed)
+        }
+        move(item.frame, to: target, speed)
+        for picture in item.frame.sublayers ?? [] {
+            guard let size = (picture.value(forKey: "picturedSize") as? NSValue)?.sizeValue else { continue }
+            move(picture, to: CGRect(x: 0, y: 0, width: max(size.width, target.width), height: max(size.height, target.height)), speed)
+        }
     }
 
     private var speed = 1.0

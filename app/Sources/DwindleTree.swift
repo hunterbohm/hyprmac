@@ -33,4 +33,9 @@ enum DwindleTree {
         guard let found = next(), rest.isEmpty, Set(found.keys) == visible else { return nil }
         return found.mapValues { CGRect(x: $0.minX * side, y: $0.minY * side, width: $0.width * side, height: $0.height * side) }
     }
+
+    /// A frame from `frames` as a part of a 1 by 1 square with y pointing down, for `Glide`.
+    static func slot(_ frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX / side, y: 1 - frame.maxY / side, width: frame.width / side, height: frame.height / side)
+    }
 }

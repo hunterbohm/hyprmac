@@ -367,6 +367,7 @@ expect(moduleSource.contains(ReadingWindows.prefix) && moduleSource.contains(Rea
 // OmniWM's socket. The payloads are what omniwmctl 0.9.6 sends for the same arguments.
 let wire: [(String, String, String)] = [
     ("command switch-workspace 3", "command", #"{"arguments":{"workspaceNumber":3},"name":"switch-workspace"}"#),
+    ("command switch-workspace anywhere 3", "command", #"{"arguments":{"workspaceNumber":3},"name":"switch-workspace-anywhere"}"#),
     ("command switch-workspace prev", "command", #"{"name":"switch-workspace-previous"}"#),
     ("command move-to-workspace down", "command", #"{"name":"move-to-workspace-down"}"#),
     ("command focus left", "command", #"{"arguments":{"direction":"left"},"name":"focus"}"#),
@@ -518,6 +519,9 @@ expect(fitted?.area == screenful && fitted?.gap == 2, "pictures: the tiled area 
 expect(TileFit(slots: two, real: [1: CGRect(x: 90, y: 34, width: 407, height: 672), 2: CGRect(x: 411, y: 34, width: 611, height: 672)]) == nil, "pictures: a window still moving can't be measured")
 let rough = TileFit(roughly: two, real: [1: CGRect(x: 2, y: 34, width: 403, height: 679), 2: CGRect(x: 411, y: 34, width: 611, height: 672)])
 expect(rough?.area == screenful, "pictures: a terminal that keeps to whole lines leaves a rough measure")
+expect(DwindleTree.slot(CGRect(x: 6000, y: 5000, width: 4000, height: 5000)) == CGRect(x: 0.6, y: 0, width: 0.4, height: 0.5), "pictures: a tile in the upper right is a slot in the upper right")
+expect(!CGRect(x: 1511, y: 34, width: 1508, height: 946).isSeen(on: CGRect(x: 0, y: 0, width: 1512, height: 982)), "pictures: a window parked at the edge of the screen isn't seen")
+expect(CGRect(x: 2, y: 34, width: 1508, height: 946).isSeen(on: CGRect(x: 0, y: 0, width: 1512, height: 982)), "pictures: a window in its place is")
 if let fitted {
     let swapped: Glide.Frames = [2: two[1]!, 1: two[2]!]
     expect(fitted.frames(swapped, minimums: [:]) == [2: CGRect(x: 2, y: 34, width: 407, height: 672), 1: CGRect(x: 411, y: 34, width: 611, height: 672)], "pictures: windows go to their slots")
