@@ -204,7 +204,9 @@ Supported Hyprland syntax:
 - These sections:
   - `general`: gaps (`gaps_out` takes one value or top, right, bottom, left), borders, gradient colors,
     layout.
-  - `animations`: `enabled`, plus HyprMac's `speed`.
+  - `animations`: `enabled`, plus HyprMac's `speed` and `pictures`. With `pictures = true`, moving, resizing or closing a
+    tiled window glides pictures of the windows at the screen's full rate while the real ones catch up underneath.
+    HyprMac then asks for Screen Recording; without it, windows move the plain way.
   - `input`: `follow_mouse`.
   - `dwindle`: `split_width_multiplier`, `smart_split`, `default_split_ratio`.
 - `monitor`, `windowrule`, `layerrule` and `env` lines are accepted and ignored.

@@ -192,11 +192,20 @@ enum Dispatchers {
         }
     }
 
+    /// These leave the windows on screen where they are, or glide them to their new places themselves (`rearrange`).
+    /// Anything else may show other windows, so it takes the last move's pictures away first.
+    private static let keepsPictures: Set<String> = [
+        "movefocus", "movewindow", "swapwindow", "togglesplit", "swapsplit", "layoutmsg", "resizeactive", "balance",
+        "killactive", "closewindow", "movetoworkspacesilent", "exec", "execr", "sendshortcut",
+    ]
+
     private static func runOmni(_ dispatcher: String, _ arg: String) {
+        if !keepsPictures.contains(dispatcher) || arg.lowercased().hasPrefix("mon:") { Glide.uncover() }
         switch dispatcher {
         case "killactive", "closewindow":
             let closing = focusedWindowID()
-            omniCommand(["close-focused-window"])
+            let shown = Glide.ready ? Glide.windowsOnScreen() : []
+            rearrange([["close-focused-window"]], done: { gone(closing, before: shown) })
             refocusAfterClose(closing)
         case "togglefloating", "setfloating", "settiled":
             ReadingWindows.forgetFocused()
@@ -213,7 +222,7 @@ enum Dispatchers {
                 return
             }
             guard let d = direction(arg) else { return Log.write("\(dispatcher): bad direction '\(arg)'") }
-            if let ws = readFocusedWorkspace(), ws.layout == "dwindle" {
+            if let ws = readWorkspace(), ws.layout == "dwindle" {
                 moveDwindleWindow(d, read: ws)
             } else if d == "up" || d == "down" {
                 omniCommand(["move-column", d], ["move-window-\(d)"])
@@ -245,18 +254,18 @@ enum Dispatchers {
         case "togglespecialworkspace":
             omniCommand(["scratchpad", "toggle", scratchSlot(arg)])
         case "togglesplit":
-            omniCommand(["toggle-split"])
+            rearrange([["toggle-split"]])
         case "swapsplit":
-            omniCommand(["swap-split"])
+            rearrange([["swap-split"]])
         case "layoutmsg":
             let words = arg.split(separator: " ").map { String($0).lowercased() }
             switch words.first ?? "" {
-            case "togglesplit": omniCommand(["toggle-split"])
-            case "swapsplit": omniCommand(["swap-split"])
+            case "togglesplit": rearrange([["toggle-split"]])
+            case "swapsplit": rearrange([["swap-split"]])
             case "preselect":
                 if words.count > 1, let d = direction(words[1]) { omniCommand(["preselect", d]) }
                 else { omniCommand(["preselect", "clear"]) }
-            case "movetoroot", "move-to-root": omniCommand(["move-to-root"])
+            case "movetoroot", "move-to-root": rearrange([["move-to-root"]])
             default: Log.write("layoutmsg: unsupported '\(arg)'")
             }
         case "resizeactive":
@@ -296,7 +305,7 @@ enum Dispatchers {
         case "overview":
             omniCommand(["toggle-overview"])
         case "balance":
-            omniCommand(["balance-sizes"])
+            rearrange([["balance-sizes"]])
         case "focusapp":
             focusApp(arg)
         case "sendshortcut":
@@ -323,12 +332,26 @@ enum Dispatchers {
         var frame: CGRect
         var focused: Bool
         var fullscreen: Bool
+        /// macOS's number for the window.
+        var window: CGWindowID
     }
 
     /// The focused workspace as OmniWM reports it right now.
     private struct WorkspaceRead {
+        var id: String
         var layout: String
         var tiles: [Tile]
+        /// The frames come from the Dwindle tree, not from windows that may be moving.
+        var settled = false
+
+        /// Each window's part of the workspace, for `Glide`. A fullscreen window has none.
+        var slots: Glide.Frames? {
+            guard settled, !tiles.contains(where: { $0.fullscreen || $0.window == 0 }) else { return nil }
+            let side = DwindleTree.side
+            return Dictionary(tiles.map { t in
+                (t.window, CGRect(x: t.frame.minX / side, y: 1 - t.frame.maxY / side, width: t.frame.width / side, height: t.frame.height / side))
+            }, uniquingKeysWith: { a, _ in a })
+        }
     }
 
     private static func payload(_ r: Result) -> [String: Any]? {
@@ -347,7 +370,7 @@ enum Dispatchers {
                   let width = (f["width"] as? NSNumber)?.doubleValue, let height = (f["height"] as? NSNumber)?.doubleValue
             else { return nil }
             return Tile(id: id, frame: CGRect(x: x, y: y, width: width, height: height), focused: w["isFocused"] as? Bool ?? false,
-                        fullscreen: w["isFullscreen"] as? Bool ?? false)
+                        fullscreen: w["isFullscreen"] as? Bool ?? false, window: (w["windowId"] as? NSNumber)?.uint32Value ?? 0)
         }
     }
 
@@ -356,19 +379,26 @@ enum Dispatchers {
     /// When our last move went out. OmniWM animates for 200 ms, so live frames are final 250 ms after it.
     private static var lastMove = Date.distantPast
 
-    /// The focused workspace's layout and tiles. The queries run at the same time: one round trip, not three.
-    /// `windows --visible` covers every visible workspace (one per screen); the focused workspace's id picks its own.
-    private static func readFocusedWorkspace(retries: Int = 4) -> WorkspaceRead? {
-        let fields = ["--fields", "id,workspace,frame,mode,is-focused,is-fullscreen"]
-        let r = omniwmctlTogether([["query", "workspaces", "--visible", "--format", "json"],
-                                   ["query", "windows", "--visible"] + fields + ["--format", "json"]]
-                                  + (Date() < noTreeUntil ? [] : [["query", "dwindle-tree", "--format", "json"]]), quiet: true)
+    /// A workspace's layout and tiles: the focused one's, or those of `id`. The queries run at the same time: one round
+    /// trip, not three. `windows --visible` covers every visible workspace (one per screen).
+    /// With `commands`, OmniWM carries those out first, in the same write: it answers with the new layout in about 1 ms
+    /// that way, and in up to 40 ms when asked a moment later, while it moves the windows. nil if it refused one.
+    private static func readWorkspace(_ id: String? = nil, after commands: [[String]] = [], retries: Int = 20) -> WorkspaceRead? {
+        let fields = ["--fields", "id,window-id,workspace,frame,mode,is-focused,is-fullscreen"]
+        let answers = omniwmctlTogether(commands.map { ["command"] + $0 }
+                                        + [["query", "workspaces", "--visible", "--format", "json"],
+                                           ["query", "windows", "--visible"] + fields + ["--format", "json"]]
+                                        + (Date() < noTreeUntil ? [] : [["query", "dwindle-tree", "--format", "json"]]),
+                                        quiet: commands.isEmpty, inOrder: !commands.isEmpty)
+        guard answers.prefix(commands.count).allSatisfy(\.ok) else { return nil }
+        let r = Array(answers.dropFirst(commands.count))
+        // For a moment after a window leaves, OmniWM calls no workspace focused.
         guard let spaces = payload(r[0])?["workspaces"] as? [[String: Any]],
-              let ws = spaces.first(where: { $0["isFocused"] as? Bool == true }),
+              let ws = spaces.first(where: { id != nil ? $0["id"] as? String == id : $0["isFocused"] as? Bool == true }),
               let wsID = ws["id"] as? String, let layout = ws["layout"] as? String,
               let windows = payload(r[1])?["windows"] as? [[String: Any]] else { return nil }
         var tiles = tiles(from: windows.filter { ($0["workspace"] as? [String: Any])?["id"] as? String == wsID })
-        guard layout == "dwindle", !tiles.isEmpty else { return WorkspaceRead(layout: layout, tiles: tiles) }
+        guard layout == "dwindle", !tiles.isEmpty else { return WorkspaceRead(id: wsID, layout: layout, tiles: tiles, settled: layout == "dwindle") }
         if r.count > 2 {
             let answer = payload(r[2])
             // OmniWM answers for the screen it takes commands on; that can be another one than the focused window's.
@@ -376,12 +406,12 @@ enum Dispatchers {
             if sameScreen, let nodes = (answer?["tree"] as? [String: Any])?["nodes"] as? [[String: Any]],
                let frames = DwindleTree.frames(nodes: nodes, visible: Set(tiles.map(\.id))) {
                 for i in tiles.indices { tiles[i].frame = frames[tiles[i].id]! }
-                return WorkspaceRead(layout: layout, tiles: tiles)
+                return WorkspaceRead(id: wsID, layout: layout, tiles: tiles, settled: true)
             }
             if sameScreen, r[2].ok, retries > 0 {
                 // A window just opened or closed: OmniWM has no tree, or an older one, until it has laid the workspace out.
-                usleep(50_000)
-                return readFocusedWorkspace(retries: retries - 1)
+                usleep(10_000)
+                return readWorkspace(id, retries: retries - 1)
             }
             if sameScreen { noTreeUntil = Date(timeIntervalSinceNow: 60) }
         }
@@ -389,9 +419,39 @@ enum Dispatchers {
         let moving = lastMove.timeIntervalSinceNow + 0.25
         if moving > 0 {
             Thread.sleep(forTimeInterval: moving)
-            return readFocusedWorkspace(retries: 0)
+            return readWorkspace(id, retries: 0)
         }
-        return WorkspaceRead(layout: layout, tiles: tiles)
+        return WorkspaceRead(id: wsID, layout: layout, tiles: tiles)
+    }
+
+    /// Send OmniWM commands that rearrange the focused workspace's tiles. With pictures on (`Glide`), pictures of the
+    /// windows glide to where OmniWM's tree says they belong afterwards; without, OmniWM's own animation shows.
+    /// `done` waits for a change that takes a while, and says whether it came. `plain` sends other commands when there
+    /// are no pictures.
+    private static func rearrange(from before: WorkspaceRead? = nil, _ commands: [[String]], done: (() -> Bool)? = nil, plain: (() -> Void)? = nil) {
+        func send() { omniwmctlTogether(commands.map { ["command"] + $0 }) }
+        guard Glide.ready, let read = before ?? readWorkspace(), let slots = read.slots else {
+            Glide.uncover()
+            return (plain ?? send)()
+        }
+        Glide.run(slots, plain: plain ?? send) {
+            let after = readWorkspace(read.id, after: commands)
+            guard let done else { return after?.slots }
+            return after != nil && done() ? readWorkspace(read.id)?.slots : nil
+        }
+    }
+
+    /// Whether the window has left OmniWM's list. Closing takes most apps about 170 ms; one that takes longer than this
+    /// may be asking first, and one that shows a window that wasn't there `before` the close is.
+    private static func gone(_ window: String?, before shown: Set<CGWindowID>) -> Bool {
+        let start = Date()
+        while Date().timeIntervalSince(start) < 0.35, Glide.windowsOnScreen().isSubset(of: shown) {
+            let r = omniwmctl(["query", "windows", "--visible", "--fields", "id", "--format", "json"], quiet: true)
+            guard let windows = payload(r)?["windows"] as? [[String: Any]] else { return false }
+            if !windows.contains(where: { $0["id"] as? String == window }) { return true }
+            usleep(4_000)
+        }
+        return false
     }
 
     /// AeroSpace-style `move` for Dwindle, decided from its tree, so without waiting for the last move's
@@ -423,7 +483,7 @@ enum Dispatchers {
             }
         }
         if !neighbors.isEmpty {
-            omniCommand(["move-column", d])
+            rearrange(from: read, [["move-column", d]])
             return
         }
 
@@ -445,7 +505,7 @@ enum Dispatchers {
         // The two commands commute. Sent one after the other, OmniWM could start animating toward the half-done
         // layout and then turn round: the windows visibly hop the wrong way. Sent together, both are in before a
         // frame is drawn.
-        omniwmctlTogether([["command", "toggle-split"]] + (needsSwap ? [["command", "swap-split"]] : []))
+        rearrange(from: read, [["toggle-split"]] + (needsSwap ? [["swap-split"]] : []))
     }
 
     private static func workspace(_ arg: String) {
@@ -469,18 +529,11 @@ enum Dispatchers {
 
     private static func resize(_ arg: String) {
         let nums = arg.split(whereSeparator: { $0 == " " || $0 == "," }).compactMap { Double($0.replacingOccurrences(of: "%", with: "")) }
-        guard nums.count >= 2 else { return Log.write("resizeactive needs 'X Y'") }
-        let dx = nums[0], dy = nums[1]
-        if dx != 0 {
-            let op = dx > 0 ? "grow" : "shrink"
-            let pct = (dx > 0 ? "+" : "-") + "10%"
-            omniCommand(["resize", "horizontal", op], ["set-container-primary-span", pct])
-        }
-        if dy != 0 {
-            let op = dy > 0 ? "grow" : "shrink"
-            let pct = (dy > 0 ? "+" : "-") + "10%"
-            omniCommand(["resize", "vertical", op], ["set-window-secondary-span", pct])
-        }
+        guard nums.count >= 2 else { Log.write("resizeactive needs 'X Y'"); return }
+        // Dwindle's command for each direction, and the scrolling layout's.
+        let axes = [(nums[0], "horizontal", "set-container-primary-span"), (nums[1], "vertical", "set-window-secondary-span")].filter { $0.0 != 0 }
+        let steps = axes.map { size, axis, span in (dwindle: ["resize", axis, size > 0 ? "grow" : "shrink"], scrolling: [span, size > 0 ? "+10%" : "-10%"]) }
+        rearrange(steps.map(\.dwindle), plain: { for step in steps { omniCommand(step.dwindle, step.scrolling) } })
     }
 
     /// Move the focused window to a workspace; with `follow`, go there with that window still focused,
@@ -492,7 +545,7 @@ enum Dispatchers {
             if !omniCommand(["move-to-workspace", workspace]) { ReadingWindows.dropFollow() }
             return
         }
-        guard follow else { omniCommand(["move-to-workspace", workspace]); return }
+        guard follow else { return rearrange([["move-to-workspace", workspace]]) }
         let show = focusedWindowID().map { ["window", "navigate", $0] }
             ?? ["command", "switch-workspace", Int(workspace) != nil ? workspace : workspace == "down" ? "next" : "prev"]
         // Both in one write. For about 10 ms after a move OmniWM is still focusing the window left behind, and a
