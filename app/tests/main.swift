@@ -328,6 +328,22 @@ expect(fm.names == ["hyprmac-reading:900:ow_B"], "reading mode: togglefloating o
 fm = FakeMarks(); ReadingWindows.forgetFocused(omni: fm.run)
 expect(fm.calls == [["window", "mark", "list", "--json"]], "reading mode: with nothing in reading mode, togglefloating asks nothing more")
 
+// movewindow on Dwindle: frames from OmniWM's tree
+func branch(_ orientation: String, _ ratio: Double) -> [String: Any] { ["kind": "split", "orientation": orientation, "ratio": ratio] }
+func leaf(_ members: String...) -> [String: Any] { ["kind": "leaf", "members": members, "active": 1] }
+let three = [branch("horizontal", 1.2), leaf("ow_A"), branch("vertical", 1), leaf("ow_B"), leaf("ow_C")]
+expect(DwindleTree.frames(nodes: three, visible: ["ow_A", "ow_B", "ow_C"]) == [
+    "ow_A": CGRect(x: 0, y: 0, width: 6000, height: 10000),
+    "ow_B": CGRect(x: 6000, y: 0, width: 4000, height: 5000),
+    "ow_C": CGRect(x: 6000, y: 5000, width: 4000, height: 5000),
+], "dwindle tree: the first child is left or lower, and a ratio of 1 is even")
+expect(DwindleTree.frames(nodes: three, visible: ["ow_A", "ow_C"])?["ow_C"] == CGRect(x: 6000, y: 0, width: 4000, height: 10000),
+       "dwindle tree: a hidden window takes no room")
+expect(DwindleTree.frames(nodes: [leaf("ow_A", "ow_B")], visible: ["ow_B"]) == ["ow_B": CGRect(x: 0, y: 0, width: 10000, height: 10000)],
+       "dwindle tree: a tab group is one tile")
+expect(DwindleTree.frames(nodes: three, visible: ["ow_A", "ow_D"]) == nil, "dwindle tree: a window that isn't in the tree yet means no frames")
+expect(DwindleTree.frames(nodes: Array(three.dropLast()), visible: ["ow_A", "ow_B"]) == nil, "dwindle tree: a tree cut short means no frames")
+
 // movetoworkspace: the module follows the moved window only while something is in reading mode
 fm = FakeMarks()
 expect(!ReadingWindows.handFollowToModule(omni: fm.run) && fm.marks.isEmpty, "reading mode: nothing in reading mode, HyprMac follows the move itself")
@@ -461,6 +477,25 @@ omni.answer = { r in
 }
 Dispatchers.run("killactive", "", sync: true)
 expect(looks == 4, "close: the next key waits until OmniWM stops naming the closed window")
+
+// The last move left ow_A on the left and ow_B on the right, but on screen they are still sliding, one above the other.
+omni.answer = { r in
+    let name = (r["payload"] as? [String: Any])?["name"] as? String
+    func window(_ id: String, _ y: Double) -> [String: Any] {
+        ["id": id, "mode": "tiling", "workspace": ["id": "ws_1"], "isFocused": id == "ow_A", "frame": ["x": 0, "y": y, "width": 900, "height": 400]]
+    }
+    let payload: [String: Any]? = switch name {
+    case "workspaces": ["workspaces": [["id": "ws_1", "number": 1, "layout": "dwindle", "isFocused": true]]]
+    case "windows": ["windows": [window("ow_A", 0), window("ow_B", 410)]]
+    case "dwindle-tree": ["workspace": ["id": "ws_1"], "tree": ["nodes": [branch("horizontal", 1), leaf("ow_A"), leaf("ow_B")]]]
+    default: nil
+    }
+    return payload.map { ["ok": true, "version": 27, "result": ["payload": $0]] } ?? ["ok": true, "status": "executed", "version": 27]
+}
+_ = omni.connections
+Dispatchers.run("movewindow", "u", sync: true)
+expect(omni.connections.last?.compactMap { ($0["payload"] as? [String: Any])?["name"] as? String } == ["toggle-split", "swap-split"] && ctlCalls().isEmpty,
+       "movewindow: decided from OmniWM's tree while the windows still slide")
 
 omni.answer = { _ in ["ok": false, "status": "error", "code": "invalid_arguments"] }
 expect(Dispatchers.omniwmctl(split).ok && ctlCalls() == ["command toggle-split"], "socket: a request OmniWM can't read goes to omniwmctl")
