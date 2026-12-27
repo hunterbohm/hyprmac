@@ -509,6 +509,10 @@ unlink(FakeOmni.path)
 expect(Dispatchers.omniwmctl(split).ok && ctlCalls() == ["command toggle-split"], "socket: with no socket, omniwmctl runs")
 Dispatchers.run("movetoworkspace", "3", sync: true)
 expect(ctlCalls().suffix(2) == ["command move-to-workspace 3", "command switch-workspace 3"], "socket: and a move still comes before its follow")
+Dispatchers.run("workspace", "+1", sync: true)
+expect(ctlCalls().last == "command switch-workspace next", "workspace: +1 is the next one, not number 1")
+Dispatchers.run("movetoworkspace", "-1", sync: true)
+expect(ctlCalls().suffix(2) == ["command move-to-workspace up", "command switch-workspace prev"], "movetoworkspace: -1 is the one before")
 unlink(ctl)
 
 // Window pictures: OmniWM's Dwindle slots on screen

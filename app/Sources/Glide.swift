@@ -107,7 +107,10 @@ enum Glide {
         guard ready, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return false }
         let windows = Window.onScreen()
         let coming = windows.filter { trip.coming.contains($0.id) }
-        guard coming.allSatisfy(\.capturable) else { return false }
+        // Nobody says where OmniWM will put a floating window that was never seen.
+        guard coming.allSatisfy(\.capturable), DispatchQueue.main.sync(execute: {
+            coming.allSatisfy { trip.tiles.contains($0.id) || Stage.home(of: $0, on: CGDisplayBounds(trip.display)) != nil }
+        }) else { return false }
         let kept = DispatchQueue.main.sync { () -> (fit: TileFit, pictured: Bool)? in
             guard let stage, stage.shows(trip) else { return nil }
             stage.hold()
@@ -606,13 +609,13 @@ private final class Stage {
         root.addSublayer(strip)
         strip.addSublayer(pages[0].layer)
         // Back to front. A window's border may come before the window itself.
-        var others: [(CGRect, CALayer)] = []
+        var borders: [(CGRect, CALayer)] = []
         for (window, picture) in windows {
             let layer = CALayer()
             layer.anchorPoint = .zero
             layer.frame = local(window.frame)
             pages[0].layer.addSublayer(layer)
-            homes[window.id] = window.frame
+            Stage.homes[window.id] = window.frame
             if tiles.contains(window.id) {
                 layer.masksToBounds = true
                 items[window.id] = Item(frame: layer, pictured: window.frame.size)
@@ -620,10 +623,10 @@ private final class Stage {
             } else {
                 layer.contents = picture
                 layer.contentsScale = scale
-                others.append((layer.frame, layer))
+                if window.owner == "OmniWM" { borders.append((layer.frame, layer)) }
             }
         }
-        for (frame, layer) in others {
+        for (frame, layer) in borders {
             guard let host = items.first(where: { $0.value.frame.frame.isNear(frame, within: 20) }) else { continue }
             // A border around a window: its corners and edges keep their size, its empty middle stretches.
             layer.contentsCenter = CGRect(x: 0.5, y: 0.5, width: 0.01 / frame.width, height: 0.01 / frame.height)
@@ -638,14 +641,12 @@ private final class Stage {
     private func local(_ frame: CGRect) -> CGRect { frame.offsetBy(dx: -screen.minX, dy: -screen.minY) }
 
     /// Where windows were when last seen, for when their workspace comes back.
-    private static var homes: [CGWindowID: CGRect] = [:]
-    private var homes: [CGWindowID: CGRect] {
-        get { Stage.homes }
-        set { Stage.homes = newValue.count > 200 ? [:] : newValue }
+    private static var homes: [CGWindowID: CGRect] = [:] {
+        didSet { if homes.count > 200 { homes = [:] } }
     }
 
     /// The place a parked window left, unless it has changed size since.
-    private func home(of window: Window) -> CGRect? {
+    static func home(of window: Window, on screen: CGRect) -> CGRect? {
         if let home = homes[window.id], home.size == window.frame.size { return home }
         // Parking moves a window sideways only, so there is just one place for a fullscreen one.
         return window.frame.width > screen.width - 4 ? window.frame.offsetBy(dx: screen.midX - window.frame.midX, dy: 0) : nil
@@ -653,7 +654,7 @@ private final class Stage {
 
     /// Whether a slide can start before OmniWM says where the windows go.
     func knows(_ trip: Glide.Trip, _ coming: [Window]) -> Bool {
-        page(of: trip) != nil || trip.tiles.isSubset(of: coming.filter { home(of: $0) != nil }.map(\.id))
+        page(of: trip) != nil || trip.tiles.isSubset(of: coming.filter { Stage.home(of: $0, on: screen) != nil }.map(\.id))
     }
 
     /// Whether the page on screen is the workspace a slide starts from.
@@ -695,7 +696,7 @@ private final class Stage {
             for (window, picture) in windows {
                 let layer = CALayer()
                 layer.anchorPoint = .zero
-                guard let frame = targets[window.id] ?? home(of: window) else { continue }   // shows once the pictures go
+                guard let frame = targets[window.id] ?? Stage.home(of: window, on: screen) else { continue }   // shows once the pictures go
                 layer.frame = local(frame)
                 if trip.tiles.contains(window.id) {
                     layer.masksToBounds = true

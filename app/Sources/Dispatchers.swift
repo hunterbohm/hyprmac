@@ -242,12 +242,12 @@ enum Dispatchers {
                 Glide.uncover()
                 ReadingWindows.forgetFocused()
                 omniCommand(["scratchpad", "assign", scratchSlot(target)])
-            } else if let n = Int(target) {
-                moveFocused(to: String(n), follow: follow)
-            } else if ["+1", "e+1", "r+1", "m+1"].contains(target) {
+            } else if ["+1", "e+1", "r+1", "m+1"].contains(target) {   // before Int, which reads "+1" as 1
                 moveFocused(to: "down", follow: follow)
             } else if ["-1", "e-1", "r-1", "m-1"].contains(target) {
                 moveFocused(to: "up", follow: follow)
+            } else if let n = Int(target) {
+                moveFocused(to: String(n), follow: follow)
             } else {
                 Log.write("\(dispatcher): unsupported target '\(target)'")
             }
@@ -457,7 +457,7 @@ enum Dispatchers {
             omniCommand(["switch-workspace", String(number)])
             return true
         }
-        guard here != there,
+        guard here != there, spaces[here]["layout"] as? String == "dwindle",
               spaces[there]["layout"] as? String == "dwindle", spaces[there]["isVisible"] as? Bool != true,
               let screen = (spaces[here]["display"] as? [String: Any])?["id"] as? String, screen == (spaces[there]["display"] as? [String: Any])?["id"] as? String,
               let display = CGDirectDisplayID(screen.replacingOccurrences(of: "display:", with: "")) else { return false }
