@@ -510,5 +510,24 @@ Dispatchers.run("movetoworkspace", "3", sync: true)
 expect(ctlCalls().suffix(2) == ["command move-to-workspace 3", "command switch-workspace 3"], "socket: and a move still comes before its follow")
 unlink(ctl)
 
+// Window pictures: OmniWM's Dwindle slots on screen
+let two: Glide.Frames = [1: CGRect(x: 0, y: 0, width: 0.4, height: 1), 2: CGRect(x: 0.4, y: 0, width: 0.6, height: 1)]
+let screenful = CGRect(x: 2, y: 34, width: 1020, height: 672)
+let fitted = TileFit(slots: two, real: [1: CGRect(x: 2, y: 34, width: 407, height: 672), 2: CGRect(x: 411, y: 34, width: 611, height: 672)])
+expect(fitted?.area == screenful && fitted?.gap == 2, "pictures: the tiled area and gap are read off the windows")
+expect(TileFit(slots: two, real: [1: CGRect(x: 90, y: 34, width: 407, height: 672), 2: CGRect(x: 411, y: 34, width: 611, height: 672)]) == nil, "pictures: a window still moving can't be measured")
+let rough = TileFit(roughly: two, real: [1: CGRect(x: 2, y: 34, width: 403, height: 679), 2: CGRect(x: 411, y: 34, width: 611, height: 672)])
+expect(rough?.area == screenful, "pictures: a terminal that keeps to whole lines leaves a rough measure")
+if let fitted {
+    let swapped: Glide.Frames = [2: two[1]!, 1: two[2]!]
+    expect(fitted.frames(swapped, minimums: [:]) == [2: CGRect(x: 2, y: 34, width: 407, height: 672), 1: CGRect(x: 411, y: 34, width: 611, height: 672)], "pictures: windows go to their slots")
+    let kept = fitted.frames(swapped, minimums: [2: CGSize(width: 574, height: 0)])
+    expect(kept[2]!.isNear(CGRect(x: 2, y: 34, width: 574, height: 672)) && kept[1]!.isNear(CGRect(x: 578, y: 34, width: 444, height: 672)), "pictures: a window's minimum width moves the boundary")
+    let three: Glide.Frames = [1: CGRect(x: 0, y: 0, width: 0.5, height: 1), 2: CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5), 3: CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5)]
+    let tall = fitted.frames(three, minimums: [3: CGSize(width: 600, height: 500)])
+    expect(tall[3]!.isNear(CGRect(x: 422, y: 206, width: 600, height: 500)) && tall[2]!.isNear(CGRect(x: 422, y: 34, width: 600, height: 170)) && tall[1]!.isNear(CGRect(x: 2, y: 34, width: 418, height: 672)), "pictures: in both directions, and for the windows that share the side")
+    expect(fitted.frames(three, minimums: [9: CGSize(width: 900, height: 900)]) == three.mapValues(fitted.frame), "pictures: another workspace's window changes nothing")
+}
+
 print(failures == 0 ? "all passed" : "\(failures) failed")
 exit(failures == 0 ? 0 : 1)

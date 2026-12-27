@@ -165,10 +165,12 @@ final class Daemon: NSObject, NSApplicationDelegate {
             self?.checkForChanges()
             NativeMenuBar.update()
             Focus.update()
+            Glide.checkPermission()
         }
         // Screens changing shifts the menu bar height that the top gap is computed from.
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
+            Glide.uncover()
             OmniSettings.apply(self.config)
             Banners.screensChanged()
         }
@@ -210,6 +212,7 @@ final class Daemon: NSObject, NSApplicationDelegate {
         if !["option", "command", "control"].contains(Settings.superIs) { Settings.superIs = "option" }
         tap.load(c.binds, superIs: Settings.superIs)
         mtimes = currentMtimes()
+        Glide.configure(c)
         let changed = OmniSettings.apply(c)
         Log.write("loaded config (\(reason)): \(c.binds.count) binds, \(c.errors.count) errors\(changed != nil ? ", OmniWM updated" : "")")
         for cmd in c.exec { Dispatchers.exec(cmd) }   // Hyprland runs `exec` lines at start and on every reload
@@ -319,6 +322,8 @@ func cli(_ args: [String]) -> Int32 {
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
         return 0
+    case "may-record":   // for `Glide.checkPermission`: 0 when macOS lets HyprMac take pictures of windows
+        return CGPreflightScreenCaptureAccess() ? 0 : 3
     case "reload":
         guard let p = runningPid() else { print("HyprMac agent is not running"); return 1 }
         kill(p, SIGHUP)
