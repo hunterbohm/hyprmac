@@ -61,7 +61,7 @@ enum OmniSocket {
         "focus", "move", "move-column", "move-to-monitor", "swap-workspace-with-monitor", "preselect",
     ]
     private static let numbered = [
-        "switch-workspace": "workspaceNumber", "move-to-workspace": "workspaceNumber",
+        "switch-workspace": "workspaceNumber", "switch-workspace-anywhere": "workspaceNumber", "move-to-workspace": "workspaceNumber",
         "scratchpad-assign": "scratchpadIndex", "scratchpad-toggle": "scratchpadIndex",
     ]
 
