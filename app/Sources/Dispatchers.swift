@@ -199,7 +199,14 @@ enum Dispatchers {
         "killactive", "closewindow", "fullscreen", "fullscreenstate", "workspace", "movetoworkspace", "movetoworkspacesilent", "exec", "execr", "sendshortcut",
     ]
 
+    /// What OmniWM does to its last focused window even when that one is out of sight, on the workspace just left.
+    private static let needsFocus: Set<String> = [
+        "killactive", "closewindow", "togglefloating", "setfloating", "settiled",
+        "fullscreen", "fullscreenstate", "movetoworkspace", "movetoworkspacesilent",
+    ]
+
     private static func runOmni(_ dispatcher: String, _ arg: String) {
+        if needsFocus.contains(dispatcher), !windowHasFocus() { return Log.write("\(dispatcher): no window has the focus") }
         if !keepsPictures.contains(dispatcher) || arg.lowercased().hasPrefix("mon:") { Glide.uncover() }
         if dispatcher != "workspace" { sliding = nil }
         defer { Glide.settle() }
@@ -743,6 +750,22 @@ enum Dispatchers {
         }
         walk(json)
         if let next = found.min(by: { $0.1 < $1.1 })?.0 { omniwmctl(["window", "focus", next]) }
+    }
+
+    /// Whether a window on screen has the focus; true when OmniWM doesn't say. An empty workspace has none, and answers at
+    /// once. Just after a switch to one with windows, the focus is still on its way for up to 80 ms.
+    private static func windowHasFocus() -> Bool {
+        let start = Date()
+        while true {
+            guard let focused = payload(omniwmctl(["query", "windows", "--focused", "--fields", "id,hidden-reason", "--format", "json"]))?["windows"] as? [[String: Any]] else { return true }
+            let away = focused.first.map { ["workspace-inactive", "scratchpad"].contains($0["hiddenReason"] as? String) }
+            if away == false { return true }
+            let here = payload(omniwmctl(["query", "workspaces", "--current", "--fields", "window-counts,focused-window-id", "--format", "json"]))?["workspaces"] as? [[String: Any]]
+            guard let here = here?.first, let count = (here["counts"] as? [String: Any])?["total"] as? Int else { return true }
+            if count == 0 { return false }
+            if Date().timeIntervalSince(start) > 0.2 { return away == nil && here["focusedWindowId"] is String }
+            usleep(10_000)
+        }
     }
 
     private static func focusedWindowID() -> String? {

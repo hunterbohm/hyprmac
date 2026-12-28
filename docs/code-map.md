@@ -56,6 +56,12 @@ row before changing that file, and the function notes before changing the code t
 - `movewindow` on Dwindle uses `move-column` (swaps with the neighbor tile, does nothing at an edge), never `move`: in Dwindle, `move` joins the neighbor's tab group and hides the other window. When nothing moved, `moveDwindleWindow` flips the split (`toggle-split`) and `swap-split`s if the window landed on the wrong side. Niri workspaces keep `move-column`.
 - `moveDwindleWindow` decides from OmniWM's tree (`query dwindle-tree`, laid out by `DwindleTree.frames`), never from the `frame` of a window query: that one is live, so mid-flight while windows animate, and waiting for it to settle would hold the key queue. Right after a window opened or closed OmniWM has no tree, or an older one; `readWorkspace` then asks again for up to 200 ms. With no usable tree it takes the live frames, 250 ms after the last move, and doesn't ask for a tree again for a minute. `toggle-split` + `swap-split` go out together (`omniwmctlTogether`): sent apart, OmniWM animates toward the half-done layout and the windows hop the wrong way first. The three queries also run together.
 
+### `needsFocus` and `windowHasFocus` (`app/Sources/Dispatchers.swift`)
+
+- On an empty workspace OmniWM names no focused window, but its commands still act on the last one, out of sight on the workspace just left. So the keys in `needsFocus` ask first and do nothing there. The others (`movewindow`, `resizeactive`, splits) leave that window alone by themselves.
+- Just after a switch the focus is missing, or still on the old workspace's window, for up to about 80 ms. A key pressed then waits up to 200 ms for it. Whatever OmniWM leaves unanswered lets the key through.
+- `query workspaces` takes the field `window-counts` and answers with `counts`.
+
 ### The key tap (`app/Sources/KeyTap.swift`)
 
 - The key tap's callback must return at once (macOS holds every key press until it does). `KeyTap.fire` logs `slow key tap` when a bound key takes over 1 ms. Binds queue on `Dispatchers.omniQueue` (serial, so presses run in order, `exec` included); submap changes happen in the callback, so the next key resolves against the new submap, and only their pill and `reload` hop to the main thread.
