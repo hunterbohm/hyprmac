@@ -566,8 +566,9 @@ enum Dispatchers {
         guard carrying == nil else { return true }
         let now = Date()
         sliding = (all.gone(to: there), now)
-        // Quick presses can be faster than an app comes to the front, and OmniWM then follows it back to the workspace
-        // that was left. The pictures still cover that.
+        // Of two quick switches, the first one's app can come to the front after the second, and OmniWM then follows it
+        // back to its workspace. The pictures still cover that.
+        guard known != nil else { return true }
         omniQueue.asyncAfter(deadline: .now() + 0.3) {
             guard sliding?.at == now, let after = Overview(), after.id(after.here) == from else { return }
             Log.write("workspace \(number): an app pulled it back, going there again")
@@ -660,6 +661,7 @@ enum Dispatchers {
         let a = arg.lowercased()
         let step = ["+1", "e+1", "r+1", "m+1"].contains(a) ? 1 : ["-1", "e-1", "r-1", "m-1"].contains(a) ? -1 : nil
         if let n = step.map(neighbor) ?? Int(a), slide(to: n, [["command", "switch-workspace", "anywhere", String(n)]]) { return }
+        sliding = nil
         Glide.uncover()
         if let step {
             omniCommand(["switch-workspace", step > 0 ? "next" : "prev"])

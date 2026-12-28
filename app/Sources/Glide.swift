@@ -333,7 +333,7 @@ enum Glide {
     private static func prime(_ mine: Int, again: Int = 6) {
         guard held, press == mine, stage == nil, again > 0 else { return }
         priming.enter()
-        early.async {
+        early.async { [sight] in
             let view = sight()
             if let view { prepare(view) }
             priming.leave()
