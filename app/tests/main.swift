@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 // Run with app/test.sh. Checks the update rules that decide when HyprMac installs itself, how it reads Focus, and
 // how it reads and writes OmniWM's settings.luau.
@@ -541,6 +541,25 @@ if let fitted {
     expect(uneven[1]!.isNear(CGRect(x: 2, y: 34, width: 574, height: 268)) && uneven[2]!.isNear(CGRect(x: 578, y: 34, width: 444, height: 187)) && uneven[4]!.isNear(CGRect(x: 2, y: 304, width: 1020, height: 402)), "pictures: edges that differ by a rounding error are the same edge")
     expect(fitted.frames(three, minimums: [9: CGSize(width: 900, height: 900)]) == three.mapValues(fitted.frame), "pictures: another workspace's window changes nothing")
 }
+
+// The super key going down and up, whatever other modifiers do meanwhile
+let superTap = KeyTap(), modifier = CGEvent(source: nil)!
+var superKey: [Bool] = []
+superTap.onSuper = { superKey.append($0) }
+func modifiers(_ flags: CGEventFlags) {
+    modifier.flags = flags
+    superTap.handle(.flagsChanged, modifier)
+}
+superTap.load([], superIs: "option")
+modifiers(.maskShift)
+modifiers([.maskShift, .maskAlternate])
+modifiers(.maskAlternate)
+modifiers([])
+expect(superKey == [true, false], "key tap: the super key is told apart from other modifiers")
+superTap.load([], superIs: "command")
+modifiers(.maskAlternate)
+modifiers(.maskCommand)
+expect(superKey == [true, false, true], "key tap: and follows the config")
 
 print(failures == 0 ? "all passed" : "\(failures) failed")
 exit(failures == 0 ? 0 : 1)
