@@ -121,6 +121,7 @@ final class Daemon: NSObject, NSApplicationDelegate {
         }
 
         tap.onDispatch = { [weak self] bind in self?.dispatch(bind) }
+        tap.onSuper = { down in Glide.hold(down, Dispatchers.sight) }
         tap.onSubmap = { [weak self] name in
             // Drawing waits for the key tap's callback to return.
             DispatchQueue.main.async {
@@ -158,6 +159,7 @@ final class Daemon: NSObject, NSApplicationDelegate {
             toast: { [weak self] text in DispatchQueue.main.async { self?.toast.flash(text, seconds: 15) } }))
         runExecOnce()
         installTap()
+        Glide.warmUp(Dispatchers.sight)
 
         // Hyprland reloads on save; poll the config files' timestamps (cheap, and survives editors that replace files).
         // The same tick keeps the real macOS menu bar invisible under OmniWM's bar and lights the Focus button.

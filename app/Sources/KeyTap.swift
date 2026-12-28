@@ -22,6 +22,10 @@ final class KeyTap {
 
     var onDispatch: ((Bind) -> Void)?
     var onSubmap: ((String) -> Void)?
+    /// The super key went down or up.
+    var onSuper: ((Bool) -> Void)?
+    private var superFlag = MacMods.option
+    private var superDown = false
 
     var isInstalled: Bool { tap != nil }
 
@@ -41,6 +45,7 @@ final class KeyTap {
                 break   // bindm is applied to OmniWM's drag settings
             }
         }
+        superFlag = superIs == "command" ? .command : superIs == "control" ? .control : .option
         keyTable = keys
         scrollTable = scrolls
         if keyTable[submap] == nil && scrollTable[submap] == nil && !submap.isEmpty { setSubmap("") }
@@ -67,7 +72,7 @@ final class KeyTap {
     func install() -> Bool {
         if tap != nil { return true }
         let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
-            | (1 << CGEventType.scrollWheel.rawValue)
+            | (1 << CGEventType.scrollWheel.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
         let me = Unmanaged.passUnretained(self).toOpaque()
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                         eventsOfInterest: mask, callback: keyTapCallback, userInfo: me) else {
@@ -81,7 +86,8 @@ final class KeyTap {
         return true
     }
 
-    fileprivate func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+    @discardableResult
+    func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         let began = DispatchTime.now().uptimeNanoseconds
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
@@ -95,6 +101,13 @@ final class KeyTap {
         }
         let mods = MacMods(flags: event.flags)
 
+        if type == .flagsChanged {
+            if mods.contains(superFlag) != superDown {
+                superDown.toggle()
+                onSuper?(superDown)
+            }
+            return Unmanaged.passUnretained(event)
+        }
         if type == .scrollWheel {
             guard let entry = scrollTable[submap]?[mods] else { return Unmanaged.passUnretained(event) }
             let delta = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)

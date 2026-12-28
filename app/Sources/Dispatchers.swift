@@ -196,23 +196,31 @@ enum Dispatchers {
     /// Anything else may show other windows, so it takes the last move's pictures away first.
     private static let keepsPictures: Set<String> = [
         "movefocus", "movewindow", "swapwindow", "togglesplit", "swapsplit", "layoutmsg", "resizeactive", "balance",
-        "killactive", "closewindow", "workspace", "movetoworkspace", "movetoworkspacesilent", "exec", "execr", "sendshortcut",
+        "killactive", "closewindow", "fullscreen", "fullscreenstate", "workspace", "movetoworkspace", "movetoworkspacesilent", "exec", "execr", "sendshortcut",
     ]
 
     private static func runOmni(_ dispatcher: String, _ arg: String) {
         if !keepsPictures.contains(dispatcher) || arg.lowercased().hasPrefix("mon:") { Glide.uncover() }
+        if dispatcher != "workspace" { sliding = nil }
+        defer { Glide.settle() }
         switch dispatcher {
         case "killactive", "closewindow":
             let closing = focusedWindowID()
-            let shown = Glide.ready ? Glide.windowsOnScreen() : []
-            rearrange([["close-focused-window"]], done: { gone(closing, before: shown) })
+            onFocusedTile(["close-focused-window"]) { read in
+                let shown = Glide.windowsOnScreen()
+                rearrange(from: read, [["close-focused-window"]], expecting: read.places(without: closing), done: { gone(closing, before: shown) })
+            }
             refocusAfterClose(closing)
         case "togglefloating", "setfloating", "settiled":
             ReadingWindows.forgetFocused()
             omniCommand(["toggle-focused-window-floating"])
         case "fullscreen", "fullscreenstate":
-            if arg == "native" || arg == "2" { omniCommand(["toggle-native-fullscreen"]) }
-            else { omniCommand(["toggle-fullscreen"]) }
+            if arg == "native" || arg == "2" {
+                Glide.uncover()
+                omniCommand(["toggle-native-fullscreen"])
+            } else {
+                onFocusedTile(["toggle-fullscreen"]) { rearrange(from: $0, [["toggle-fullscreen"]]) }
+            }
         case "movefocus":
             guard let d = direction(arg) else { return Log.write("movefocus: bad direction '\(arg)'") }
             omniCommand(["focus", d])
@@ -343,13 +351,22 @@ enum Dispatchers {
         var tiles: [Tile]
         /// The frames come from the Dwindle tree, not from windows that may be moving.
         var settled = false
+        /// That tree, as OmniWM lists it.
+        var nodes: [[String: Any]] = []
 
-        /// Each window's part of the workspace, for `Glide`. A fullscreen window has none, and hides the others' moves.
-        var slots: Glide.Frames? { tiles.contains(where: \.fullscreen) ? nil : slotsBehind }
-        /// The same, for those a fullscreen window hides too.
-        var slotsBehind: Glide.Frames? {
+        /// Each window's part of the workspace, for `Glide`. nil when there is no tree to tell.
+        var places: Glide.Layout? {
             guard settled, !tiles.contains(where: { $0.window == 0 }) else { return nil }
-            return Dictionary(tiles.filter { !$0.fullscreen }.map { ($0.window, DwindleTree.slot($0.frame)) }, uniquingKeysWith: { a, _ in a })
+            return Glide.Layout(slots: Dictionary(tiles.filter { !$0.fullscreen }.map { ($0.window, DwindleTree.slot($0.frame)) }, uniquingKeysWith: { a, _ in a }),
+                                filling: tiles.first(where: \.fullscreen)?.window)
+        }
+        /// The same once a window has closed. nil if it isn't a tile.
+        func places(without closed: String?) -> Glide.Layout? {
+            var next = self
+            next.tiles.removeAll { $0.id == closed }
+            guard next.tiles.count < tiles.count, let frames = DwindleTree.frames(nodes: nodes, visible: Set(next.tiles.map(\.id))) else { return nil }
+            for i in next.tiles.indices { next.tiles[i].frame = frames[next.tiles[i].id]! }
+            return next.places
         }
     }
 
@@ -406,7 +423,7 @@ enum Dispatchers {
             if sameScreen, let nodes = (answer?["tree"] as? [String: Any])?["nodes"] as? [[String: Any]],
                let frames = DwindleTree.frames(nodes: nodes, visible: Set(tiles.map(\.id))) {
                 for i in tiles.indices { tiles[i].frame = frames[tiles[i].id]! }
-                return WorkspaceRead(id: wsID, layout: layout, tiles: tiles, settled: true)
+                return WorkspaceRead(id: wsID, layout: layout, tiles: tiles, settled: true, nodes: nodes)
             }
             if sameScreen, r[2].ok, retries > 0 {
                 // A window just opened or closed: OmniWM has no tree, or an older one, until it has laid the workspace out.
@@ -424,21 +441,101 @@ enum Dispatchers {
         return WorkspaceRead(id: wsID, layout: layout, tiles: tiles)
     }
 
+    /// `pictured` where a tile has the focus. OmniWM alone does it to a floating window, which has no place to glide to.
+    private static func onFocusedTile(_ command: [String], _ pictured: (WorkspaceRead) -> Void) {
+        if Glide.ready, let read = readWorkspace(), read.tiles.contains(where: \.focused) { return pictured(read) }
+        Glide.uncover()
+        omniCommand(command)
+    }
+
     /// Send OmniWM commands that rearrange the focused workspace's tiles. With pictures on (`Glide`), pictures of the
     /// windows glide to where OmniWM's tree says they belong afterwards; without, OmniWM's own animation shows.
-    /// `done` waits for a change that takes a while, and says whether it came. `plain` sends other commands when there
-    /// are no pictures.
-    private static func rearrange(from before: WorkspaceRead? = nil, _ commands: [[String]], done: (() -> Bool)? = nil, plain: (() -> Void)? = nil) {
+    /// `done` waits for a change that takes a while, and says whether it came; the pictures don't wait where the slots it
+    /// leads to are known (`expecting`). `plain` sends other commands when there are no pictures.
+    private static func rearrange(from before: WorkspaceRead? = nil, _ commands: [[String]], expecting: Glide.Layout? = nil, done: (() -> Bool)? = nil, plain: (() -> Void)? = nil) {
         func send() { omniwmctlTogether(commands.map { ["command"] + $0 }) }
-        guard Glide.ready, let read = before ?? readWorkspace(), let slots = read.slots else {
+        guard Glide.ready, let read = before ?? readWorkspace(), let places = read.places else {
             Glide.uncover()
             return (plain ?? send)()
         }
-        Glide.run(slots, plain: plain ?? send) {
+        Glide.run(places, expecting: expecting, plain: plain ?? send) {
             let after = readWorkspace(read.id, after: commands.map { ["command"] + $0 })
-            guard let done else { return after?.slots }
-            return after != nil && done() ? readWorkspace(read.id)?.slots : nil
+            guard let done else { return after?.places }
+            return after != nil && done() ? readWorkspace(read.id)?.places : nil
         }
+    }
+
+    /// Every workspace and window OmniWM knows, and the tree of the one it takes commands on.
+    private struct Overview {
+        let spaces: [[String: Any]]
+        let windows: [[String: Any]]
+        let tree: [String: Any]?
+        /// Where the workspace with the focus is in `spaces`.
+        private(set) var here: Int
+        /// The ones on screen, one per display.
+        private var visible: Set<Int>
+
+        init?() {
+            let answers = omniwmctlTogether([["query", "workspaces", "--format", "json"],
+                                             ["query", "windows", "--fields", "id,window-id,workspace,mode,is-fullscreen,is-app-hidden,layout-reason,focus-rank", "--format", "json"],
+                                             ["query", "dwindle-tree", "--format", "json"]], quiet: true)
+            guard let spaces = payload(answers[0])?["workspaces"] as? [[String: Any]], let windows = payload(answers[1])?["windows"] as? [[String: Any]],
+                  let here = spaces.firstIndex(where: { $0["isCurrent"] as? Bool == true }) else { return nil }
+            self.spaces = spaces
+            self.windows = windows
+            self.here = here
+            visible = Set(spaces.indices.filter { spaces[$0]["isVisible"] as? Bool == true })
+            tree = payload(answers[2])
+        }
+
+        /// After a switch to the workspace at `there`, on the same display.
+        func gone(to there: Int) -> Overview {
+            var next = self
+            next.visible.remove(here)
+            next.visible.insert(there)
+            next.here = there
+            return next
+        }
+
+        func isVisible(_ i: Int) -> Bool { visible.contains(i) }
+        func id(_ i: Int) -> String? { spaces[i]["id"] as? String }
+        func isDwindle(_ i: Int) -> Bool { spaces[i]["layout"] as? String == "dwindle" }
+        func display(_ i: Int) -> CGDirectDisplayID? {
+            ((spaces[i]["display"] as? [String: Any])?["id"] as? String).flatMap { CGDirectDisplayID($0.replacingOccurrences(of: "display:", with: "")) }
+        }
+
+        func on(_ workspace: String) -> [[String: Any]] {
+            windows.filter { ($0["workspace"] as? [String: Any])?["id"] as? String == workspace && $0["isAppHidden"] as? Bool != true }
+        }
+        static func number(_ w: [String: Any]) -> CGWindowID? { (w["windowId"] as? NSNumber)?.uint32Value }
+        static func isTile(_ w: [String: Any]) -> Bool { w["mode"] as? String == "tiling" && w["isFullscreen"] as? Bool != true }
+
+        /// The parts of the current workspace its tiles have; none when the tree isn't its.
+        var places: Glide.Layout {
+            guard let from = id(here), (tree?["workspace"] as? [String: Any])?["id"] as? String == from,
+                  let nodes = (tree?["tree"] as? [String: Any])?["nodes"] as? [[String: Any]] else { return Glide.Layout() }
+            let tiled = Dictionary(on(from).compactMap { w in
+                Overview.isTile(w) ? Overview.number(w).flatMap { n in (w["id"] as? String).map { ($0, n) } } : nil
+            }, uniquingKeysWith: { a, _ in a })
+            let all = on(from).filter { $0["mode"] as? String == "tiling" }
+            var places = Glide.Layout(filling: all.first { $0["isFullscreen"] as? Bool == true }.flatMap(Overview.number))
+            for (id, frame) in DwindleTree.frames(nodes: nodes, visible: Set(all.compactMap { $0["id"] as? String })) ?? [:] {
+                if let window = tiled[id] { places.slots[window] = DwindleTree.slot(frame) }
+            }
+            return places
+        }
+    }
+
+    /// What the slide that runs now started from, with the workspace it goes to as the current one. OmniWM takes up to 40 ms
+    /// to answer while it switches, and the next of some quick presses would wait for that.
+    private static var sliding: (all: Overview, at: Date)?
+
+    /// For `Glide`, when the super key goes down: what a move or a switch would start from.
+    static func sight() -> Glide.Sight? {
+        guard let all = Overview(), all.isDwindle(all.here), let from = all.id(all.here), let display = all.display(all.here) else { return nil }
+        let elsewhere = all.windows.filter { ($0["workspace"] as? [String: Any])?["id"] as? String != from && $0["isAppHidden"] as? Bool != true }
+            .sorted { ($0["focusRank"] as? Int ?? .max) < ($1["focusRank"] as? Int ?? .max) }.compactMap(Overview.number)
+        return Glide.Sight(places: all.places, display: display, elsewhere: elsewhere)
     }
 
     /// Go to workspace `number` by sliding from pictures of this one to pictures of that one, while `calls` have OmniWM
@@ -446,47 +543,37 @@ enum Dispatchers {
     /// it is left out when a window comes along (`carrying`). False, with nothing sent, where pictures can't be used.
     private static func slide(to number: Int, carrying: String? = nil, _ calls: [[String]]) -> Bool {
         guard Glide.ready else { return false }
-        let answers = omniwmctlTogether([["query", "workspaces", "--format", "json"],
-                                         ["query", "windows", "--fields", "id,window-id,workspace,mode,is-fullscreen,is-app-hidden,layout-reason,focus-rank", "--format", "json"],
-                                         ["query", "dwindle-tree", "--format", "json"]], quiet: true)
-        guard let spaces = payload(answers[0])?["workspaces"] as? [[String: Any]], let windows = payload(answers[1])?["windows"] as? [[String: Any]],
-              let here = spaces.firstIndex(where: { $0["isCurrent"] as? Bool == true }),
-              let there = spaces.firstIndex(where: { ($0["number"] as? NSNumber)?.intValue == number }),
-              let from = spaces[here]["id"] as? String, let to = spaces[there]["id"] as? String else { return false }
+        let known = sliding.flatMap { $0.at.timeIntervalSinceNow > -1 && carrying == nil && Glide.isShowing ? $0.all : nil }
+        guard let all = known ?? Overview() else { return false }
+        let here = all.here
+        guard let there = all.spaces.firstIndex(where: { ($0["number"] as? NSNumber)?.intValue == number }),
+              let from = all.id(here), let to = all.id(there) else { return false }
         if here == there, carrying == nil {   // the pictures of a slide to it that still runs stay
             omniCommand(["switch-workspace", String(number)])
             return true
         }
-        guard here != there, spaces[here]["layout"] as? String == "dwindle",
-              spaces[there]["layout"] as? String == "dwindle", spaces[there]["isVisible"] as? Bool != true,
-              let screen = (spaces[here]["display"] as? [String: Any])?["id"] as? String, screen == (spaces[there]["display"] as? [String: Any])?["id"] as? String,
-              let display = CGDirectDisplayID(screen.replacingOccurrences(of: "display:", with: "")) else { return false }
-        func windowID(_ w: [String: Any]) -> CGWindowID? { (w["windowId"] as? NSNumber)?.uint32Value }
-        func isTile(_ w: [String: Any]) -> Bool { w["mode"] as? String == "tiling" && w["isFullscreen"] as? Bool != true }
-        func on(_ workspace: String) -> [[String: Any]] {
-            windows.filter { ($0["workspace"] as? [String: Any])?["id"] as? String == workspace && $0["isAppHidden"] as? Bool != true }
-        }
-        let leaving = on(from).filter { $0["id"] as? String != carrying }, coming = on(to)
-        let carried = carrying.flatMap { id in on(from).first { $0["id"] as? String == id && isTile($0) }.flatMap(windowID) }
+        guard here != there, all.isDwindle(here), all.isDwindle(there), !all.isVisible(there),
+              let display = all.display(here), display == all.display(there) else { return false }
+        let leaving = all.on(from).filter { $0["id"] as? String != carrying }, coming = all.on(to)
+        let carried = carrying.flatMap { id in all.on(from).first { $0["id"] as? String == id && Overview.isTile($0) }.flatMap(Overview.number) }
         // A window in macOS's own fullscreen is on another Space.
-        guard !(on(from) + coming).contains(where: { $0["layoutReason"] as? String == "native-fullscreen" }), carrying == nil || carried != nil else { return false }
+        guard !(all.on(from) + coming).contains(where: { $0["layoutReason"] as? String == "native-fullscreen" }), carrying == nil || carried != nil else { return false }
+        let next = coming.min { ($0["focusRank"] as? Int ?? .max) < ($1["focusRank"] as? Int ?? .max) }.flatMap(Overview.number)
         // How the slots of this workspace lie on screen says where the other one's will.
-        var slots: Glide.Frames = [:]
-        if let answer = payload(answers[2]), (answer["workspace"] as? [String: Any])?["id"] as? String == from,
-           let nodes = (answer["tree"] as? [String: Any])?["nodes"] as? [[String: Any]] {
-            let tiled = Dictionary(on(from).compactMap { w in
-                isTile(w) ? windowID(w).flatMap { n in (w["id"] as? String).map { ($0, n) } } : nil
-            }, uniquingKeysWith: { a, _ in a })
-            let visible = Set(on(from).filter { $0["mode"] as? String == "tiling" }.compactMap { $0["id"] as? String })
-            for (id, frame) in DwindleTree.frames(nodes: nodes, visible: visible) ?? [:] { if let window = tiled[id] { slots[window] = DwindleTree.slot(frame) } }
+        let trip = Glide.Trip(from: from, places: all.places, leaving: Set(leaving.compactMap(Overview.number)), to: to, coming: coming.compactMap(Overview.number),
+                              tiles: Set(coming.filter(Overview.isTile).compactMap(Overview.number)), focus: carried ?? next, carried: carried, forward: there > here, display: display)
+        guard Glide.slide(trip, change: { readWorkspace(to, after: calls)?.places?.slots }) else { return false }
+        guard carrying == nil else { return true }
+        let now = Date()
+        sliding = (all.gone(to: there), now)
+        // Quick presses can be faster than an app comes to the front, and OmniWM then follows it back to the workspace
+        // that was left. The pictures still cover that.
+        omniQueue.asyncAfter(deadline: .now() + 0.3) {
+            guard sliding?.at == now, let after = Overview(), after.id(after.here) == from else { return }
+            Log.write("workspace \(number): an app pulled it back, going there again")
+            omniwmctlTogether(calls, inOrder: true)
         }
-        let next = coming.min { ($0["focusRank"] as? Int ?? .max) < ($1["focusRank"] as? Int ?? .max) }.flatMap(windowID)
-        let tiles = Set(coming.filter(isTile).compactMap(windowID))
-        let trip = Glide.Trip(from: from, slots: slots, leaving: Set(leaving.compactMap(windowID)), to: to, coming: coming.compactMap(windowID), tiles: tiles,
-                              focus: carried ?? next, carried: carried, forward: there > here, display: display)
-        return Glide.slide(trip) {
-            readWorkspace(to, after: calls)?.slotsBehind
-        }
+        return true
     }
 
     /// Whether the window has left OmniWM's list. Closing takes most apps about 170 ms; one that takes longer than this
