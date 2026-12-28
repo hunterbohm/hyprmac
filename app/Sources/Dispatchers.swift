@@ -543,13 +543,14 @@ enum Dispatchers {
     /// it is left out when a window comes along (`carrying`). False, with nothing sent, where pictures can't be used.
     private static func slide(to number: Int, carrying: String? = nil, _ calls: [[String]]) -> Bool {
         guard Glide.ready else { return false }
-        let known = sliding.flatMap { $0.at.timeIntervalSinceNow > -1 && carrying == nil && Glide.isShowing ? $0.all : nil }
-        guard let all = known ?? Overview() else { return false }
+        let last = sliding.flatMap { $0.at.timeIntervalSinceNow > -1 && carrying == nil ? $0.all : nil }
+        guard let all = Glide.isShowing ? last ?? Overview() : Overview() else { return false }
         let here = all.here
         guard let there = all.spaces.firstIndex(where: { ($0["number"] as? NSNumber)?.intValue == number }),
               let from = all.id(here), let to = all.id(there) else { return false }
         if here == there, carrying == nil {   // the pictures of a slide to it that still runs stay
             omniCommand(["switch-workspace", String(number)])
+            arrived(all, after: last, calls)
             return true
         }
         guard here != there, all.isDwindle(here), all.isDwindle(there), !all.isVisible(there),
@@ -563,18 +564,21 @@ enum Dispatchers {
         let trip = Glide.Trip(from: from, places: all.places, leaving: Set(leaving.compactMap(Overview.number)), to: to, coming: coming.compactMap(Overview.number),
                               tiles: Set(coming.filter(Overview.isTile).compactMap(Overview.number)), focus: carried ?? next, carried: carried, forward: there > here, display: display)
         guard Glide.slide(trip, change: { readWorkspace(to, after: calls)?.places?.slots }) else { return false }
-        guard carrying == nil else { return true }
+        if carrying == nil { arrived(all.gone(to: there), after: last, calls) }
+        return true
+    }
+
+    /// `calls` went to the current workspace of `all`. When the switch before was a moment ago, its app can still come to
+    /// the front, and OmniWM then follows it back to that workspace: look again, and repeat the switch. The pictures cover it.
+    private static func arrived(_ all: Overview, after last: Overview?, _ calls: [[String]]) {
         let now = Date()
-        sliding = (all.gone(to: there), now)
-        // Of two quick switches, the first one's app can come to the front after the second, and OmniWM then follows it
-        // back to its workspace. The pictures still cover that.
-        guard known != nil else { return true }
+        sliding = (all, now)
+        guard let last, let other = last.id(last.here), other != all.id(all.here) else { return }
         omniQueue.asyncAfter(deadline: .now() + 0.3) {
-            guard sliding?.at == now, let after = Overview(), after.id(after.here) == from else { return }
-            Log.write("workspace \(number): an app pulled it back, going there again")
+            guard sliding?.at == now, let after = Overview(), after.id(after.here) == other else { return }
+            Log.write("an app came to the front late: \(calls.last?.joined(separator: " ") ?? "") again")
             omniwmctlTogether(calls, inOrder: true)
         }
-        return true
     }
 
     /// Whether the window has left OmniWM's list. Closing takes most apps about 170 ms; one that takes longer than this
