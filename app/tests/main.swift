@@ -479,6 +479,36 @@ omni.answer = { r in
 Dispatchers.run("killactive", "", sync: true)
 expect(looks == 4, "close: the next key waits until OmniWM stops naming the closed window")
 
+// Workspace 8, just switched to: what OmniWM says of the focus, look by look, and how many windows are here.
+func pressed(_ dispatcher: String, _ arg: String = "", focus: [[[String: Any]]], windowsHere: Int, focusHere: String? = nil) -> [String] {
+    var look = 0
+    omni.answer = { r in
+        let payload: [String: Any], asked = r["payload"] as? [String: Any], fields = Set(asked?["fields"] as? [String] ?? [])
+        switch asked?["name"] as? String {
+        case "windows" where fields.isSubset(of: ["id", "hidden-reason"]):
+            payload = ["windows": focus[min(look, focus.count - 1)]]
+            look += 1
+        case "workspaces" where fields == ["window-counts", "focused-window-id"]:   // the counts come back as "counts"
+            var here: [String: Any] = ["counts": ["total": windowsHere]]
+            here["focusedWindowId"] = focusHere
+            payload = ["workspaces": [here]]
+        default: return r["kind"] as? String == "query" ? ["ok": false, "status": "error", "code": "invalid_arguments"] : ["ok": true, "status": "executed", "version": 27]
+        }
+        return ["ok": true, "version": 27, "result": ["payload": payload]]
+    }
+    _ = omni.connections
+    Dispatchers.run(dispatcher, arg, sync: true)
+    return omni.connections.joined().filter { $0["kind"] as? String == "command" }.compactMap { ($0["payload"] as? [String: Any])?["name"] as? String }
+}
+let left: [[String: Any]] = [["id": "ow_1", "hiddenReason": "workspace-inactive"]], arrived: [[String: Any]] = [["id": "ow_2"]]
+for (dispatcher, arg) in [("killactive", ""), ("togglefloating", ""), ("fullscreen", "1"), ("movetoworkspace", "3"), ("movetoworkspacesilent", "special")] {
+    expect(pressed(dispatcher, arg, focus: [[]], windowsHere: 0).isEmpty, "\(dispatcher): nothing happens on an empty workspace")
+}
+expect(pressed("togglefloating", focus: [left], windowsHere: 0).isEmpty, "focus: a window left behind on another workspace doesn't count")
+expect(pressed("togglefloating", focus: [left], windowsHere: 2, focusHere: "ow_2").isEmpty, "focus: nor when the focus never arrives")
+expect(pressed("togglefloating", focus: [left, [], arrived], windowsHere: 2) == ["toggle-focused-window-floating"], "focus: a key pressed while it is on its way waits for it")
+expect(pressed("togglefloating", focus: [[]], windowsHere: 2, focusHere: "ow_2") == ["toggle-focused-window-floating"], "focus: with another app's panel in front, the workspace's own window counts")
+
 // The last move left ow_A on the left and ow_B on the right, but on screen they are still sliding, one above the other.
 omni.answer = { r in
     let name = (r["payload"] as? [String: Any])?["name"] as? String
